@@ -1,4 +1,4 @@
-# cut
+# yut
 
 A small command line tool for cutting a clip out of a video with ffmpeg. It can also squash the result down to Discord size, turn it into audio only, or just convert or compress a whole file without cutting anything.
 
@@ -18,20 +18,20 @@ There are scripts for both platforms in the project folder.
 - `build-dev.bat` / `build-dev.sh` makes a quick development build
 - `build-release.bat` / `build-release.sh` makes the optimized release build
 
-The result ends up in `target/debug` or `target/release`. Put `cut` somewhere on your PATH and you're good.
+The result ends up in `target/debug` or `target/release`. Put `yut` somewhere on your PATH and you're good.
 
 ## Basic usage
 
 ```
-cut <file> <start> <end> [options]
+yut <file> <start> <end> [options]
 ```
 
 The file, start and end always come first and always in that order. Everything after that can be in whatever order you like.
 
 ```
-cut file.mp4 036 047
-cut file.mp4 1036 1146 dc
-cut input.mp4 046 053 dd dc n webm o
+yut file.mp4 036 047
+yut file.mp4 1036 1146 dc
+yut input.mp4 046 053 dd dc n webm o
 ```
 
 ## Timestamps
@@ -48,7 +48,7 @@ Timestamps are written as `[H][MM]SS`, and the leading zero is just padding so y
 
 `10:36` and `1:23.5` work as well if you prefer writing them out.
 
-If the seconds or minutes are 60 or higher (like `066`), it just says `microwave` and quits. Yes, on purpose.
+If the seconds or minutes are 60 or higher (like `066`), it just says `microwave` and quits. Yes, on purpose. A couple of specific seconds values get their own replies too. I'm not telling you which, go find them.
 
 ## Options
 
@@ -84,9 +84,9 @@ Flac and wav can't be shrunk since they're lossless, so use opus, mp3, m4a or og
 Leave out the timestamps and put an option right after the file name to work on the entire file.
 
 ```
-cut clip.mov dc
-cut clip.mkv dc webm n o
-cut talk.mp4 mp3
+yut clip.mov dc
+yut clip.mkv dc webm n o
+yut talk.mp4 mp3
 ```
 
 You need at least `dc`, a format or `h265`, otherwise there's nothing to do.

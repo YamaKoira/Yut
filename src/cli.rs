@@ -7,11 +7,11 @@ use std::path::PathBuf;
 pub fn usage() -> String {
     format!(
         "\
-cut - cut a clip out of a video with ffmpeg, or just convert/compress a whole file
+yut - cut a clip out of a video with ffmpeg, or just convert/compress a whole file
 
 USAGE:
-    cut <file> <start> <end> [options]    cut a clip
-    cut <file> <options>                  whole file (needs dc, a format, or h265)
+    yut <file> <start> <end> [options]    cut a clip
+    yut <file> <options>                  whole file (needs dc, a format, or h265)
     (file, then start and end, always come first and in that order)
 
 TIMESTAMPS ([H][MM]SS, the leading 0 is just padding):
@@ -34,12 +34,12 @@ OUTPUT NAMES:
     whole file:   <name>-conv.<ext>     with dc only <name>-dc.<ext>
 
 EXAMPLES:
-    cut file.mp4 036 047
-    cut input.mp4 046 053 dd dc n webm o
-    cut input.mp4 100 130 opus
-    cut clip.mov dc              (compress the whole file)
-    cut clip.mkv dc webm o       (compress the whole file as webm and open it)
-    cut talk.mp4 mp3             (just the sound, whole file)
+    yut file.mp4 036 047
+    yut input.mp4 046 053 dd dc n webm o
+    yut input.mp4 100 130 opus
+    yut clip.mov dc              (compress the whole file)
+    yut clip.mkv dc webm o       (compress the whole file as webm and open it)
+    yut talk.mp4 mp3             (just the sound, whole file)
 ",
         mb = compress::TARGET_MB
     )
@@ -96,7 +96,7 @@ pub fn parse(argv: Vec<String>) -> Result<Parsed> {
         return Ok(Parsed::Help);
     }
     if argv.len() < 2 {
-        return Err("nothing to do: add <start> <end>, or options like dc or a format (try: cut --help)".into());
+        return Err("nothing to do: add <start> <end>, or options like dc or a format (try: yut --help)".into());
     }
 
     let input = PathBuf::from(&argv[0]);
@@ -106,7 +106,7 @@ pub fn parse(argv: Vec<String>) -> Result<Parsed> {
         (None, 1)
     } else if second.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == ':') {
         if argv.len() < 3 {
-            return Err("need both <start> and <end> (try: cut --help)".into());
+            return Err("need both <start> and <end> (try: yut --help)".into());
         }
         let start = stamp("start", &argv[1])?;
         let end = stamp("end", &argv[2])?;
@@ -120,7 +120,7 @@ pub fn parse(argv: Vec<String>) -> Result<Parsed> {
         }
         (Some((start, end)), 3)
     } else {
-        return Err(format!("unknown option '{second}' (try: cut --help)").into());
+        return Err(format!("unknown option '{second}' (try: yut --help)").into());
     };
 
     let mut dc = false;
@@ -157,7 +157,7 @@ pub fn parse(argv: Vec<String>) -> Result<Parsed> {
                     )
                     .into())
                 }
-                None => return Err(format!("unknown option '{other}' (try: cut --help)").into()),
+                None => return Err(format!("unknown option '{other}' (try: yut --help)").into()),
             },
         }
     }

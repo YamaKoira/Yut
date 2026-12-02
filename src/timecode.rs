@@ -2,17 +2,39 @@ use crate::Result;
 use std::fmt;
 
 /// Seconds or minutes of 60 or more in a clock-style timestamp (036 066 ...).
-/// Printed as just "microwave".
+/// Printed as just its message: "microwave", or something sillier for certain seconds.
 #[derive(Debug)]
-pub struct Microwave;
+pub struct Microwave(pub &'static str);
 
 impl fmt::Display for Microwave {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "microwave")
+        write!(f, "{}", self.0)
     }
 }
 
 impl std::error::Error for Microwave {}
+
+const SIX_SEVEN: [&str; 5] = ["six seven", "brainrot", "mango mango mango", "skibidi", "lobotomy"];
+
+/// The error for an out-of-range clock value. `secs` is the seconds part as typed.
+pub fn microwave(secs: u64) -> Microwave {
+    Microwave(match secs {
+        69 => "Nice....",
+        67 => SIX_SEVEN[pick(SIX_SEVEN.len())],
+        _ => "microwave",
+    })
+}
+
+/// Cheap random pick without a dependency. The clock is mixed with the process id and
+/// hashed, because Windows only ticks in 100 ns steps and the raw low digits would be useless.
+fn pick(n: usize) -> usize {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let x = (nanos ^ ((std::process::id() as u64) << 32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    ((x >> 33) as usize) % n
+}
 
 /// Parse a timestamp into seconds.
 ///
@@ -68,8 +90,11 @@ fn parse_compact(s: &str, whole: &str) -> Result<f64> {
     };
     let (ss, mm, hh) = (num(ss)?, num(mm)?, num(hh)?);
 
-    if ss >= 60 || mm >= 60 {
-        return Err(Box::new(Microwave));
+    if ss >= 60 {
+        return Err(Box::new(microwave(ss)));
+    }
+    if mm >= 60 {
+        return Err(Box::new(microwave(0)));
     }
     Ok((hh * 3600 + mm * 60 + ss) as f64)
 }
@@ -85,8 +110,11 @@ fn parse_clock(s: &str) -> Result<f64> {
     let mins: u64 = parts[parts.len() - 2].parse().map_err(|_| bad())?;
     let hours: u64 = if parts.len() == 3 { parts[0].parse().map_err(|_| bad())? } else { 0 };
 
-    if secs < 0.0 || secs >= 60.0 || mins >= 60 {
-        return Err(Box::new(Microwave));
+    if secs >= 60.0 {
+        return Err(Box::new(microwave(secs.floor() as u64)));
+    }
+    if secs < 0.0 || mins >= 60 {
+        return Err(Box::new(microwave(0)));
     }
     Ok((hours * 3600 + mins * 60) as f64 + secs)
 }
@@ -163,6 +191,28 @@ mod tests {
             let e = parse(bad).unwrap_err();
             assert!(e.is::<Microwave>(), "{bad} should be microwave");
             assert_eq!(e.to_string(), "microwave");
+        }
+    }
+
+    #[test]
+    fn sixty_nine_is_nice() {
+        for bad in ["069", "1069", "0:69", "0:69.5"] {
+            assert_eq!(parse(bad).unwrap_err().to_string(), "Nice....", "{bad}");
+        }
+    }
+
+    #[test]
+    fn sixty_seven_is_one_of_the_list() {
+        for bad in ["067", "1067", "0:67", "0:67.5"] {
+            let msg = parse(bad).unwrap_err().to_string();
+            assert!(SIX_SEVEN.contains(&msg.as_str()), "{bad} gave {msg}");
+        }
+    }
+
+    #[test]
+    fn pick_stays_in_range() {
+        for _ in 0..1000 {
+            assert!(pick(5) < 5);
         }
     }
 }

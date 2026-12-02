@@ -61,7 +61,7 @@ pub fn compress(
     let out_size = fs::metadata(output)?.len();
     if out_size > TARGET_BYTES {
         eprintln!(
-            "cut: warning: result is {:.1} MB, over the {TARGET_MB} MB target",
+            "yut: warning: result is {:.1} MB, over the {TARGET_MB} MB target",
             out_size as f64 / 1_000_000.0
         );
     }
@@ -134,7 +134,7 @@ fn is_compatible(input: &Path, fmt: Format, codec: VideoCodec) -> bool {
 fn audio_only(input: &Path, output: &Path, fmt: Format, total_kbps: f64, secs: f64) -> Result<()> {
     let min = if fmt == Format::Mp3 { 32.0 } else { 16.0 };
     if total_kbps < min {
-        eprintln!("cut: warning: clip is very long for {TARGET_MB} MB, quality will be poor and the size may overshoot");
+        eprintln!("yut: warning: clip is very long for {TARGET_MB} MB, quality will be poor and the size may overshoot");
     }
     let mut kbps = total_kbps.clamp(min, 320.0).floor() as u64;
     println!("Target: audio {kbps} kbps over {secs:.1} s");
@@ -174,7 +174,7 @@ fn video(input: &Path, output: &Path, fmt: Format, vcodec: VideoCodec, total_kbp
 
     let mut video_kbps = total_kbps - audio_kbps;
     if video_kbps < MIN_VIDEO_KBPS {
-        eprintln!("cut: warning: clip is very long for {TARGET_MB} MB, quality will be poor and the size may overshoot");
+        eprintln!("yut: warning: clip is very long for {TARGET_MB} MB, quality will be poor and the size may overshoot");
         video_kbps = MIN_VIDEO_KBPS;
     }
     let video_kbps = video_kbps.floor() as u64;
@@ -188,7 +188,7 @@ fn video(input: &Path, output: &Path, fmt: Format, vcodec: VideoCodec, total_kbp
 
     println!("Target: video {video_kbps} kbps, audio {audio_kbps} kbps over {secs:.1} s");
 
-    let log = std::env::temp_dir().join(format!("cut-{}-2pass", std::process::id()));
+    let log = std::env::temp_dir().join(format!("yut-{}-2pass", std::process::id()));
 
     // Rate control can overshoot (noisy footage, x265, VP9). If the first attempt lands over
     // the target, retry once with the bitrate scaled down by how far it overshot.

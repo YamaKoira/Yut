@@ -22,9 +22,9 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if e.is::<timecode::Microwave>() {
-                eprintln!("microwave");
+                eprintln!("{e}");
             } else {
-                eprintln!("cut: error: {e}");
+                eprintln!("yut: error: {e}");
             }
             ExitCode::FAILURE
         }
@@ -83,7 +83,7 @@ fn run(argv: Vec<String>) -> Result<()> {
     // Open the finished file (a failure here is not worth failing the run over)
     if args.open {
         if let Err(e) = open::open(&finished) {
-            eprintln!("cut: warning: {e}");
+            eprintln!("yut: warning: {e}");
         }
     }
 
