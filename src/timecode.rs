@@ -1,4 +1,18 @@
 use crate::Result;
+use std::fmt;
+
+/// Seconds or minutes of 60 or more in a clock-style timestamp (036 066 ...).
+/// Printed as just "microwave".
+#[derive(Debug)]
+pub struct Microwave;
+
+impl fmt::Display for Microwave {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "microwave")
+    }
+}
+
+impl std::error::Error for Microwave {}
 
 /// Parse a timestamp into seconds.
 ///
@@ -21,7 +35,7 @@ pub fn parse(input: &str) -> Result<f64> {
         None => (s, None),
     };
 
-    let mut secs = parse_compact(int_part).ok_or_else(|| format!("'{s}' is not a valid timestamp"))?;
+    let mut secs = parse_compact(int_part, s)?;
 
     if let Some(f) = frac_part {
         if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
@@ -32,9 +46,10 @@ pub fn parse(input: &str) -> Result<f64> {
     Ok(secs)
 }
 
-fn parse_compact(s: &str) -> Option<f64> {
+fn parse_compact(s: &str, whole: &str) -> Result<f64> {
+    let invalid = || format!("'{whole}' is not a valid timestamp");
     if s.is_empty() || s.len() > 6 || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+        return Err(invalid().into());
     }
 
     let (rest, ss) = if s.len() <= 2 { ("", s) } else { s.split_at(s.len() - 2) };
@@ -44,13 +59,19 @@ fn parse_compact(s: &str) -> Option<f64> {
         _ => rest.split_at(rest.len() - 2),
     };
 
-    let num = |x: &str| -> Option<u64> { if x.is_empty() { Some(0) } else { x.parse().ok() } };
+    let num = |x: &str| -> Result<u64> {
+        if x.is_empty() {
+            Ok(0)
+        } else {
+            x.parse().map_err(|_| invalid().into())
+        }
+    };
     let (ss, mm, hh) = (num(ss)?, num(mm)?, num(hh)?);
 
     if ss >= 60 || mm >= 60 {
-        return None;
+        return Err(Box::new(Microwave));
     }
-    Some((hh * 3600 + mm * 60 + ss) as f64)
+    Ok((hh * 3600 + mm * 60 + ss) as f64)
 }
 
 fn parse_clock(s: &str) -> Result<f64> {
@@ -65,7 +86,7 @@ fn parse_clock(s: &str) -> Result<f64> {
     let hours: u64 = if parts.len() == 3 { parts[0].parse().map_err(|_| bad())? } else { 0 };
 
     if secs < 0.0 || secs >= 60.0 || mins >= 60 {
-        return Err(format!("'{s}': minutes and seconds must be below 60").into());
+        return Err(Box::new(Microwave));
     }
     Ok((hours * 3600 + mins * 60) as f64 + secs)
 }
@@ -130,8 +151,18 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        for bad in ["abc", "1075", "75", "1234567", "", "1.2.3", "12.", "1260"] {
-            assert!(parse(bad).is_err(), "{bad} should fail");
+        for bad in ["abc", "1234567", "", "1.2.3", "12."] {
+            let e = parse(bad).unwrap_err();
+            assert!(!e.is::<Microwave>(), "{bad} should be a plain error");
+        }
+    }
+
+    #[test]
+    fn sixty_or_more_is_microwave() {
+        for bad in ["066", "1075", "75", "1260", "6036", "0:75", "1:60:00"] {
+            let e = parse(bad).unwrap_err();
+            assert!(e.is::<Microwave>(), "{bad} should be microwave");
+            assert_eq!(e.to_string(), "microwave");
         }
     }
 }

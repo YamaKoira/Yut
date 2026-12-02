@@ -2,12 +2,20 @@ use crate::Result;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-/// Open a file with the system's default application. Does not wait for it to close.
+/// Open a file with the system's default application (whatever is set in the OS
+/// settings for that file type). Does not wait for the app to close.
+///   Windows: shell open via url.dll FileProtocolHandler (same as ShellExecute "open")
+///   macOS:   open
+///   Linux:   xdg-open
 pub fn open(path: &Path) -> Result<()> {
     let path = absolute(path)?;
 
     #[cfg(windows)]
-    let mut cmd = Command::new("explorer");
+    let mut cmd = {
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    };
     #[cfg(target_os = "macos")]
     let mut cmd = Command::new("open");
     #[cfg(all(unix, not(target_os = "macos")))]

@@ -1,6 +1,8 @@
 mod cli;
+mod codec;
 mod compress;
 mod ffmpeg;
+mod format;
 mod open;
 mod paths;
 mod remove;
@@ -18,7 +20,11 @@ fn main() -> ExitCode {
     match run(argv) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("cut: error: {e}");
+            if e.is::<timecode::Microwave>() {
+                eprintln!("microwave");
+            } else {
+                eprintln!("cut: error: {e}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -37,7 +43,8 @@ fn run(argv: Vec<String>) -> Result<()> {
         return Err(format!("input file not found: {}", args.input.display()).into());
     }
 
-    let plan = paths::Plan::new(&args.input, args.new);
+    let (fmt, codec) = format::resolve(&args.input, args.format, args.codec)?;
+    let plan = paths::Plan::new(&args.input, args.new, fmt);
     fs::create_dir_all(&plan.cut_dir)?;
 
     // 1) Cut
@@ -47,7 +54,7 @@ fn run(argv: Vec<String>) -> Result<()> {
         timecode::pretty(args.start),
         timecode::pretty(args.end)
     );
-    ffmpeg::cut(&args.input, &plan.cut_file, args.start, args.end)?;
+    ffmpeg::cut(&args.input, &plan.cut_file, args.start, args.end, fmt, codec)?;
     println!("Created: {}", plan.cut_file.display());
 
     // 2) Discord-sized copy
@@ -57,7 +64,7 @@ fn run(argv: Vec<String>) -> Result<()> {
             fs::create_dir_all(dir)?;
         }
         println!("Compressing for Discord ({} MB)...", compress::TARGET_MB);
-        compress::compress(&plan.cut_file, &plan.dc_file, args.end - args.start)?;
+        compress::compress(&plan.cut_file, &plan.dc_file, fmt, codec, args.end - args.start)?;
         println!("Created: {}", plan.dc_file.display());
         finished = plan.dc_file.clone();
     }

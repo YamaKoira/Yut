@@ -1,3 +1,5 @@
+use crate::codec;
+use crate::format::{Format, VideoCodec};
 use crate::{timecode, Result};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -22,26 +24,28 @@ pub fn run(mut cmd: Command) -> Result<()> {
     }
 }
 
-/// Cut [start, end] out of `input` and write a widely compatible MP4:
-/// H.264 (High, yuv420p, even dimensions) + AAC stereo, faststart.
+/// Cut [start, end] out of `input` and write it as `fmt`.
 /// Re-encodes so the cut is frame accurate (stream copy can only cut on keyframes).
-pub fn cut(input: &Path, output: &Path, start: f64, end: f64) -> Result<()> {
+pub fn cut(input: &Path, output: &Path, start: f64, end: f64, fmt: Format, codec: VideoCodec) -> Result<()> {
     let mut cmd = base();
     cmd
         // Seeking before -i is fast and frame accurate when re-encoding.
         .args(["-ss", &timecode::ffmpeg(start)])
         .arg("-i")
         .arg(input)
-        .args(["-t", &timecode::ffmpeg(end - start)])
+        .args(["-t", &timecode::ffmpeg(end - start)]);
+
+    if fmt.is_audio() {
+        cmd.args(["-map", "0:a:0", "-vn", "-sn", "-dn"]);
+    } else {
         // First video stream, first audio stream if there is one.
-        .args(["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"])
-        // Odd dimensions break yuv420p, so round down to even.
-        .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
-        .args(["-c:v", "libx264", "-preset", "medium", "-crf", "18"])
-        .args(["-profile:v", "high", "-pix_fmt", "yuv420p"])
-        .args(["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000"])
-        .args(["-movflags", "+faststart"])
-        .arg(output);
+        cmd.args(["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"])
+            .args(["-vf", codec::SCALE_EVEN]);
+        codec::video_quality(&mut cmd, fmt, codec);
+    }
+    codec::audio_quality(&mut cmd, fmt);
+    codec::container(&mut cmd, fmt);
+    cmd.arg(output);
     run(cmd)?;
 
     let ok = std::fs::metadata(output).map(|m| m.len() > 0).unwrap_or(false);
