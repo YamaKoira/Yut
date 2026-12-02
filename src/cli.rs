@@ -1,29 +1,42 @@
+use crate::compress;
 use crate::timecode;
 use crate::Result;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "\
+pub fn usage() -> String {
+    format!(
+        "\
 cut - cut a clip out of a video with ffmpeg
 
 USAGE:
     cut <file> <start> <end> [options]
 
-TIMESTAMPS:
-    3 digits or fewer = seconds with hundredths   036  -> 0.36 s
-    4 digits          = MMSS                      1036 -> 10:36
-    5-6 digits        = HMMSS / HHMMSS            12345 -> 1:23:45
-    Explicit forms also work: 1:23.5  10:36  12.5
+TIMESTAMPS ([H][MM]SS, the leading 0 is just padding):
+    036    -> 0:36        236   -> 2:36        1036  -> 10:36
+    12345  -> 1:23:45     036.5 -> 36.5 s       10:36 and 1:23.5 also work
 
 OPTIONS (any order, after the timestamps):
-    dc      compress the result for Discord (discordcompressor --size 19)
+    dc      also make a Discord-sized copy (~{mb} MB): <name>-cut-dc.mp4
     n       put results in a 'cut' folder next to the input (dc output: cut/dc)
-    d       delete the original file after everything succeeded
+    o       open the finished file in the default media player
+    d       move the original file to the trash when everything succeeded
+    dd      delete the original permanently instead
 
 EXAMPLES:
     cut file.mp4 036 047
     cut file.mp4 1036 1146 dc
-    cut file.mp4 045 058 n dc d
-";
+    cut file.mp4 045 058 n dc o d
+",
+        mb = compress::TARGET_MB
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remove {
+    Keep,
+    Trash,
+    Delete,
+}
 
 #[derive(Debug)]
 pub struct Args {
@@ -32,7 +45,8 @@ pub struct Args {
     pub end: f64,
     pub dc: bool,
     pub new: bool,
-    pub delete: bool,
+    pub open: bool,
+    pub remove: Remove,
 }
 
 pub enum Parsed {
@@ -61,15 +75,22 @@ pub fn parse(argv: Vec<String>) -> Result<Parsed> {
         .into());
     }
 
-    let (mut dc, mut new, mut delete) = (false, false, false);
+    let (mut dc, mut new, mut open) = (false, false, false);
+    let mut remove = Remove::Keep;
     for opt in &argv[3..] {
         match opt.to_lowercase().as_str() {
             "dc" => dc = true,
             "n" | "new" => new = true,
-            "d" | "del" | "delete" => delete = true,
+            "o" | "open" => open = true,
+            "d" | "trash" => {
+                if remove == Remove::Keep {
+                    remove = Remove::Trash;
+                }
+            }
+            "dd" | "del" | "delete" => remove = Remove::Delete,
             other => return Err(format!("unknown option '{other}' (try: cut --help)").into()),
         }
     }
 
-    Ok(Parsed::Run(Args { input, start, end, dc, new, delete }))
+    Ok(Parsed::Run(Args { input, start, end, dc, new, open, remove }))
 }

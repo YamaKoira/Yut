@@ -1,9 +1,12 @@
 mod cli;
-mod discord;
+mod compress;
 mod ffmpeg;
+mod open;
 mod paths;
+mod remove;
 mod timecode;
 
+use cli::Remove;
 use std::fs;
 use std::process::ExitCode;
 
@@ -24,7 +27,7 @@ fn main() -> ExitCode {
 fn run(argv: Vec<String>) -> Result<()> {
     let args = match cli::parse(argv)? {
         cli::Parsed::Help => {
-            println!("{}", cli::USAGE);
+            println!("{}", cli::usage());
             return Ok(());
         }
         cli::Parsed::Run(a) => a,
@@ -47,26 +50,36 @@ fn run(argv: Vec<String>) -> Result<()> {
     ffmpeg::cut(&args.input, &plan.cut_file, args.start, args.end)?;
     println!("Created: {}", plan.cut_file.display());
 
-    // 2) Discord compression
+    // 2) Discord-sized copy
+    let mut finished = plan.cut_file.clone();
     if args.dc {
-        println!("Compressing for Discord ({} MB)...", discord::SIZE_MB);
-        let produced = discord::compress(&plan.cut_file)?;
-
-        let final_path = if args.new {
-            fs::create_dir_all(&plan.dc_dir)?;
-            let dest = plan.dc_dir.join(produced.file_name().ok_or("bad compressor output name")?);
-            fs::rename(&produced, &dest)?;
-            dest
-        } else {
-            produced
-        };
-        println!("Created: {}", final_path.display());
+        if let Some(dir) = plan.dc_file.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        println!("Compressing for Discord ({} MB)...", compress::TARGET_MB);
+        compress::compress(&plan.cut_file, &plan.dc_file, args.end - args.start)?;
+        println!("Created: {}", plan.dc_file.display());
+        finished = plan.dc_file.clone();
     }
 
-    // 3) Delete the original, only after everything above succeeded
-    if args.delete {
-        fs::remove_file(&args.input)?;
-        println!("Deleted original: {}", args.input.display());
+    // 3) Open the finished file (a failure here is not worth failing the run over)
+    if args.open {
+        if let Err(e) = open::open(&finished) {
+            eprintln!("cut: warning: {e}");
+        }
+    }
+
+    // 4) Get rid of the original, only after everything above succeeded
+    match args.remove {
+        Remove::Keep => {}
+        Remove::Trash => {
+            remove::trash(&args.input)?;
+            println!("Moved original to trash: {}", args.input.display());
+        }
+        Remove::Delete => {
+            remove::delete(&args.input)?;
+            println!("Deleted original: {}", args.input.display());
+        }
     }
 
     Ok(())

@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 pub struct Plan {
     /// Directory the cut file is written to (input dir, or <input dir>/cut with `n`).
     pub cut_dir: PathBuf,
-    /// Full path of the cut file: <stem>-cut.mp4
+    /// <stem>-cut.mp4
     pub cut_file: PathBuf,
-    /// Final home of the compressed file when `n` is used: <input dir>/cut/dc
-    pub dc_dir: PathBuf,
+    /// <stem>-cut-dc.mp4 (next to the cut file, or in cut/dc with `n`)
+    pub dc_file: PathBuf,
 }
 
 impl Plan {
@@ -23,8 +23,9 @@ impl Plan {
 
         let cut_dir = if new { parent.join("cut") } else { parent };
         let cut_file = cut_dir.join(format!("{stem}-cut.mp4"));
-        let dc_dir = cut_dir.join("dc");
+        let dc_dir = if new { cut_dir.join("dc") } else { cut_dir.clone() };
+        let dc_file = dc_dir.join(format!("{stem}-cut-dc.mp4"));
 
-        Plan { cut_dir, cut_file, dc_dir }
+        Plan { cut_dir, cut_file, dc_file }
     }
 }

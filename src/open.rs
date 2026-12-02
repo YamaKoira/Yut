@@ -1,0 +1,24 @@
+use crate::Result;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+/// Open a file with the system's default application. Does not wait for it to close.
+pub fn open(path: &Path) -> Result<()> {
+    let path = absolute(path)?;
+
+    #[cfg(windows)]
+    let mut cmd = Command::new("explorer");
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = Command::new("xdg-open");
+
+    cmd.arg(&path).spawn().map_err(|e| format!("could not open {}: {e}", path.display()))?;
+    Ok(())
+}
+
+/// Absolute path without stray "." components.
+fn absolute(path: &Path) -> Result<PathBuf> {
+    let full = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
+    Ok(full.components().filter(|c| !matches!(c, Component::CurDir)).collect())
+}
