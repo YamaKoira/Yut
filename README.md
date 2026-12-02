@@ -1,0 +1,112 @@
+# cut
+
+A small command line tool for cutting a clip out of a video with ffmpeg. It can also squash the result down to Discord size, turn it into audio only, or just convert or compress a whole file without cutting anything.
+
+I made it because I was tired of typing out the same long ffmpeg commands and waiting on separate tools just to share a clip.
+
+## What you need
+
+- ffmpeg and ffprobe on your PATH (ffprobe normally comes with ffmpeg)
+- Rust, if you want to build it yourself
+
+Works on Windows and Linux. It should work on macOS too, but I haven't tried.
+
+## Building
+
+There are scripts for both platforms in the project folder.
+
+- `build-dev.bat` / `build-dev.sh` makes a quick development build
+- `build-release.bat` / `build-release.sh` makes the optimized release build
+
+The result ends up in `target/debug` or `target/release`. Put `cut` somewhere on your PATH and you're good.
+
+## Basic usage
+
+```
+cut <file> <start> <end> [options]
+```
+
+The file, start and end always come first and always in that order. Everything after that can be in whatever order you like.
+
+```
+cut file.mp4 036 047
+cut file.mp4 1036 1146 dc
+cut input.mp4 046 053 dd dc n webm o
+```
+
+## Timestamps
+
+Timestamps are written as `[H][MM]SS`, and the leading zero is just padding so you don't mix up 36 seconds with the 36 minute mark.
+
+| You type | You get |
+| --- | --- |
+| `036` | 0:36 |
+| `236` | 2:36 |
+| `1036` | 10:36 |
+| `12345` | 1:23:45 |
+| `036.5` | 36.5 seconds |
+
+`10:36` and `1:23.5` work as well if you prefer writing them out.
+
+If the seconds or minutes are 60 or higher (like `066`), it just says `microwave` and quits. Yes, on purpose.
+
+## Options
+
+| Option | What it does |
+| --- | --- |
+| `dc` | Makes a Discord sized copy, about 19 MB |
+| `n` | Puts the results in a `cut` folder next to the input (the Discord copy goes in `cut/dc`) |
+| `o` | Opens the finished file in your default app |
+| `d` | Moves the original file to the trash once everything worked |
+| `dd` | Deletes the original permanently instead |
+| `h265` | Uses H.265 instead of H.264 |
+| a format | Picks the output format, see below |
+
+## Formats
+
+By default the output uses the same format as the input, so a mov stays a mov. If the input is something it doesn't know, you get mp4.
+
+- Video: `mp4`, `mov`, `mkv`, `webm`
+- Audio only: `opus`, `flac`, `mp3`, `m4a`, `ogg`, `wav`
+
+Video is H.264 with AAC so it plays almost anywhere. Webm is always VP9 with Opus. Even if the input is H.265, you get H.264 unless you ask for `h265`. Webm and the audio formats can't be used with `h265`.
+
+Everything is re-encoded, which keeps cuts frame accurate. It's slower than just copying the streams, but copying can only cut on keyframes and that gets annoying fast with short clips.
+
+## Discord compression
+
+`dc` does a two pass encode aimed at 19 MB. If the first try comes out too big it tries once more with a lower bitrate. If the file is already small enough and already in the right format, it just copies it. The 19 is hardcoded.
+
+Flac and wav can't be shrunk since they're lossless, so use opus, mp3, m4a or ogg for those.
+
+## Whole files
+
+Leave out the timestamps and put an option right after the file name to work on the entire file.
+
+```
+cut clip.mov dc
+cut clip.mkv dc webm n o
+cut talk.mp4 mp3
+```
+
+You need at least `dc`, a format or `h265`, otherwise there's nothing to do.
+
+## Output names
+
+For a cut:
+
+- `videofile-cut.mp4`
+- `videofile-cut-dc.mp4` (with `dc`)
+
+For a whole file:
+
+- `videofile-conv.mp4` (convert only)
+- `videofile-dc.mp4` (with `dc`, this skips the extra full size file)
+
+Existing output files get overwritten.
+
+## Notes
+
+- `d` uses the system trash. If that's not available for some reason, use `dd`.
+- The original only gets removed after everything else succeeded.
+- Two pass encoding with VP9 or H.265 can take a while, especially on noisy footage.

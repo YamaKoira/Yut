@@ -14,27 +14,43 @@ const TARGET_BYTES: u64 = TARGET_MB * 1_000_000;
 const OVERHEAD: f64 = 0.96;
 const MIN_VIDEO_KBPS: f64 = 100.0;
 
-/// Shrink `input` to about TARGET_MB, keeping the same format.
+/// Shrink `input` to about TARGET_MB as `fmt`.
 /// Video: two-pass encode at a computed bitrate. Audio: one pass at a computed bitrate.
-/// If the input is already small enough it is just copied.
-pub fn compress(input: &Path, output: &Path, fmt: Format, codec: VideoCodec, fallback_secs: f64) -> Result<()> {
+///
+/// `trusted` means the input was just made by this tool in exactly the target
+/// format/codec (the cut file). Otherwise it is checked with ffprobe, and a file that is
+/// already small AND already in the right format/codec is copied; everything else is
+/// re-encoded (never to a bitrate above what the source already had).
+pub fn compress(
+    input: &Path,
+    output: &Path,
+    fmt: Format,
+    codec: VideoCodec,
+    fallback_secs: Option<f64>,
+    trusted: bool,
+) -> Result<()> {
     let size = fs::metadata(input)?.len();
-    if size <= TARGET_BYTES {
+    let compatible = trusted || is_compatible(input, fmt, codec);
+
+    if size <= TARGET_BYTES && compatible {
         fs::copy(input, output)?;
-        println!("Already under {TARGET_MB} MB, copied without re-encoding.");
+        println!("Already under {TARGET_MB} MB and in the right format, copied without re-encoding.");
         return Ok(());
     }
 
     if fmt.is_lossless() {
-        return Err(format!(
-            "{} is lossless and can't be shrunk to {TARGET_MB} MB - use opus, mp3, m4a or ogg",
-            fmt.ext()
-        )
-        .into());
+        return lossless(input, output, fmt, codec, compatible);
     }
 
-    let secs = ffmpeg::duration(input).filter(|d| *d > 0.0).unwrap_or(fallback_secs);
-    let total_kbps = TARGET_BYTES as f64 * 8.0 * OVERHEAD / secs / 1000.0;
+    let secs = ffmpeg::duration(input)
+        .filter(|d| *d > 0.0)
+        .or(fallback_secs)
+        .ok_or("could not read the duration (is ffprobe installed?)")?;
+
+    let budget_kbps = TARGET_BYTES as f64 * 8.0 * OVERHEAD / secs / 1000.0;
+    // Don't inflate a small source up to the full budget.
+    let source_kbps = size as f64 * 8.0 / secs / 1000.0;
+    let total_kbps = budget_kbps.min(source_kbps);
 
     if fmt.is_audio() {
         audio_only(input, output, fmt, total_kbps, secs)?;
@@ -50,6 +66,69 @@ pub fn compress(input: &Path, output: &Path, fmt: Format, codec: VideoCodec, fal
         );
     }
     Ok(())
+}
+
+/// flac/wav can't be shrunk, only converted. Works only if the converted file happens to fit.
+fn lossless(input: &Path, output: &Path, fmt: Format, codec: VideoCodec, compatible: bool) -> Result<()> {
+    let too_big = || {
+        format!(
+            "{} is lossless and can't be shrunk to {TARGET_MB} MB - use opus, mp3, m4a or ogg",
+            fmt.ext()
+        )
+    };
+    if compatible {
+        // Already in this format, and bigger than the target.
+        return Err(too_big().into());
+    }
+    ffmpeg::encode(input, output, None, fmt, codec)?;
+    if fs::metadata(output)?.len() > TARGET_BYTES {
+        let _ = fs::remove_file(output);
+        return Err(too_big().into());
+    }
+    Ok(())
+}
+
+/// Is the file already in exactly the format/codec we would produce?
+/// Checks the extension, the stream codecs and (for video) yuv420p.
+fn is_compatible(input: &Path, fmt: Format, codec: VideoCodec) -> bool {
+    if Format::from_path(input) != Some(fmt) {
+        return false;
+    }
+
+    let audio = match ffmpeg::probe(input, "a:0", "codec_name") {
+        Some(v) => v.into_iter().next(),
+        None => return false,
+    };
+    match &audio {
+        Some(a) => {
+            let ok = match fmt {
+                Format::Mp4 | Format::Mov | Format::Mkv | Format::M4a => a == "aac",
+                Format::Webm | Format::Opus => a == "opus",
+                Format::Mp3 => a == "mp3",
+                Format::Ogg => a == "vorbis",
+                Format::Flac => a == "flac",
+                Format::Wav => a.starts_with("pcm_"),
+            };
+            if !ok {
+                return false;
+            }
+        }
+        None if fmt.is_audio() => return false,
+        None => {}
+    }
+    if fmt.is_audio() {
+        return true;
+    }
+
+    let want = match (fmt, codec) {
+        (Format::Webm, _) => "vp9",
+        (_, VideoCodec::H264) => "h264",
+        (_, VideoCodec::H265) => "hevc",
+    };
+    match ffmpeg::probe(input, "v:0", "codec_name,pix_fmt") {
+        Some(v) => v.len() == 2 && v[0] == want && v[1] == "yuv420p",
+        None => false,
+    }
 }
 
 fn audio_only(input: &Path, output: &Path, fmt: Format, total_kbps: f64, secs: f64) -> Result<()> {
@@ -153,9 +232,10 @@ fn two_pass(
 ) -> Result<()> {
     let video_args = |cmd: &mut Command, pass: &str| {
         cmd.arg("-i").arg(input).args(["-map", "0:v:0", "-sn", "-dn"]);
-        if let Some(w) = short_side {
-            cmd.args(["-vf", &scale_filter(w)]);
-        }
+        match short_side {
+            Some(w) => cmd.args(["-vf", &scale_filter(w)]),
+            None => cmd.args(["-vf", codec::SCALE_EVEN]),
+        };
         codec::video_bitrate(cmd, fmt, vcodec, video_kbps);
         cmd.args(["-pass", pass]).arg("-passlogfile").arg(log);
     };
@@ -182,7 +262,9 @@ fn two_pass(
 
 /// Limit the shorter side to `w` pixels (never upscale), keep aspect, keep dimensions even.
 fn scale_filter(w: u32) -> String {
-    format!("scale='if(gt(iw,ih),-2,min({w},iw))':'if(gt(iw,ih),min({w},ih),-2)'")
+    format!(
+        "scale='if(gt(iw,ih),-2,trunc(min({w},iw)/2)*2)':'if(gt(iw,ih),trunc(min({w},ih)/2)*2,-2)'"
+    )
 }
 
 /// Remove the two-pass log files ffmpeg leaves in the temp dir.

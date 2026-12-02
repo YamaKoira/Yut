@@ -10,6 +10,7 @@ mod timecode;
 
 use cli::Remove;
 use std::fs;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -44,39 +45,49 @@ fn run(argv: Vec<String>) -> Result<()> {
     }
 
     let (fmt, codec) = format::resolve(&args.input, args.format, args.codec)?;
-    let plan = paths::Plan::new(&args.input, args.new, fmt);
+    let plan = paths::Plan::new(&args.input, args.new, fmt, args.range.is_none());
     fs::create_dir_all(&plan.cut_dir)?;
 
-    // 1) Cut
-    println!(
-        "Cutting {} [{} -> {}]",
-        args.input.display(),
-        timecode::pretty(args.start),
-        timecode::pretty(args.end)
-    );
-    ffmpeg::cut(&args.input, &plan.cut_file, args.start, args.end, fmt, codec)?;
-    println!("Created: {}", plan.cut_file.display());
+    let finished: PathBuf;
 
-    // 2) Discord-sized copy
-    let mut finished = plan.cut_file.clone();
-    if args.dc {
-        if let Some(dir) = plan.dc_file.parent() {
-            fs::create_dir_all(dir)?;
+    match args.range {
+        // Cut a clip, then optionally shrink the clip for Discord
+        Some((start, end)) => {
+            println!(
+                "Cutting {} [{} -> {}]",
+                args.input.display(),
+                timecode::pretty(start),
+                timecode::pretty(end)
+            );
+            ffmpeg::encode(&args.input, &plan.cut_file, Some((start, end)), fmt, codec)?;
+            println!("Created: {}", plan.cut_file.display());
+            finished = if args.dc {
+                make_dc(&plan, fmt, codec, Some(end - start), true, &plan.cut_file)?
+            } else {
+                plan.cut_file.clone()
+            };
         }
-        println!("Compressing for Discord ({} MB)...", compress::TARGET_MB);
-        compress::compress(&plan.cut_file, &plan.dc_file, fmt, codec, args.end - args.start)?;
-        println!("Created: {}", plan.dc_file.display());
-        finished = plan.dc_file.clone();
+        // Whole file: compress straight from the original, or just convert
+        None => {
+            finished = if args.dc {
+                make_dc(&plan, fmt, codec, None, false, &args.input)?
+            } else {
+                println!("Converting {} -> .{}", args.input.display(), fmt.ext());
+                ffmpeg::encode(&args.input, &plan.cut_file, None, fmt, codec)?;
+                println!("Created: {}", plan.cut_file.display());
+                plan.cut_file.clone()
+            };
+        }
     }
 
-    // 3) Open the finished file (a failure here is not worth failing the run over)
+    // Open the finished file (a failure here is not worth failing the run over)
     if args.open {
         if let Err(e) = open::open(&finished) {
             eprintln!("cut: warning: {e}");
         }
     }
 
-    // 4) Get rid of the original, only after everything above succeeded
+    // Get rid of the original, only after everything above succeeded
     match args.remove {
         Remove::Keep => {}
         Remove::Trash => {
@@ -90,4 +101,22 @@ fn run(argv: Vec<String>) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Make the Discord-sized file from `source`; returns its path.
+fn make_dc(
+    plan: &paths::Plan,
+    fmt: format::Format,
+    codec: format::VideoCodec,
+    fallback_secs: Option<f64>,
+    trusted: bool,
+    source: &std::path::Path,
+) -> Result<PathBuf> {
+    if let Some(dir) = plan.dc_file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    println!("Compressing for Discord ({} MB)...", compress::TARGET_MB);
+    compress::compress(source, &plan.dc_file, fmt, codec, fallback_secs, trusted)?;
+    println!("Created: {}", plan.dc_file.display());
+    Ok(plan.dc_file.clone())
 }

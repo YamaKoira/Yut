@@ -3,16 +3,17 @@ use std::path::{Path, PathBuf};
 
 /// Where everything lives for one run.
 pub struct Plan {
-    /// Directory the cut file is written to (input dir, or <input dir>/cut with `n`).
+    /// Directory the main output is written to (input dir, or <input dir>/cut with `n`).
     pub cut_dir: PathBuf,
-    /// <stem>-cut.<ext>
+    /// Cut mode: <stem>-cut.<ext>    Whole-file mode: <stem>-conv.<ext>
     pub cut_file: PathBuf,
-    /// <stem>-cut-dc.<ext> (next to the cut file, or in cut/dc with `n`)
+    /// Cut mode: <stem>-cut-dc.<ext> Whole-file mode: <stem>-dc.<ext>
+    /// (next to the main output, or in cut/dc with `n`)
     pub dc_file: PathBuf,
 }
 
 impl Plan {
-    pub fn new(input: &Path, new: bool, fmt: Format) -> Self {
+    pub fn new(input: &Path, new: bool, fmt: Format, whole_file: bool) -> Self {
         let parent = match input.parent() {
             Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
             _ => PathBuf::from("."),
@@ -22,11 +23,12 @@ impl Plan {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "output".into());
         let ext = fmt.ext();
+        let (main_suffix, dc_suffix) = if whole_file { ("conv", "dc") } else { ("cut", "cut-dc") };
 
         let cut_dir = if new { parent.join("cut") } else { parent };
-        let cut_file = cut_dir.join(format!("{stem}-cut.{ext}"));
+        let cut_file = cut_dir.join(format!("{stem}-{main_suffix}.{ext}"));
         let dc_dir = if new { cut_dir.join("dc") } else { cut_dir.clone() };
-        let dc_file = dc_dir.join(format!("{stem}-cut-dc.{ext}"));
+        let dc_file = dc_dir.join(format!("{stem}-{dc_suffix}.{ext}"));
 
         Plan { cut_dir, cut_file, dc_file }
     }

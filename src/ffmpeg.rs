@@ -24,16 +24,18 @@ pub fn run(mut cmd: Command) -> Result<()> {
     }
 }
 
-/// Cut [start, end] out of `input` and write it as `fmt`.
-/// Re-encodes so the cut is frame accurate (stream copy can only cut on keyframes).
-pub fn cut(input: &Path, output: &Path, start: f64, end: f64, fmt: Format, codec: VideoCodec) -> Result<()> {
+/// Encode `input` to `output` as `fmt`, optionally only the (start, end) range in seconds.
+/// Re-encodes so cuts are frame accurate (stream copy can only cut on keyframes).
+pub fn encode(input: &Path, output: &Path, range: Option<(f64, f64)>, fmt: Format, codec: VideoCodec) -> Result<()> {
     let mut cmd = base();
-    cmd
+    if let Some((start, _)) = range {
         // Seeking before -i is fast and frame accurate when re-encoding.
-        .args(["-ss", &timecode::ffmpeg(start)])
-        .arg("-i")
-        .arg(input)
-        .args(["-t", &timecode::ffmpeg(end - start)]);
+        cmd.args(["-ss", &timecode::ffmpeg(start)]);
+    }
+    cmd.arg("-i").arg(input);
+    if let Some((start, end)) = range {
+        cmd.args(["-t", &timecode::ffmpeg(end - start)]);
+    }
 
     if fmt.is_audio() {
         cmd.args(["-map", "0:a:0", "-vn", "-sn", "-dn"]);
@@ -53,6 +55,27 @@ pub fn cut(input: &Path, output: &Path, start: f64, end: f64, fmt: Format, codec
         return Err("ffmpeg produced no output - is the cut range inside the video?".into());
     }
     Ok(())
+}
+
+/// Ask ffprobe for fields of one stream (e.g. select "v:0", fields "codec_name,pix_fmt").
+/// None = ffprobe unavailable/failed. Some(empty) = no such stream.
+pub fn probe(path: &Path, select: &str, fields: &str) -> Option<Vec<String>> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", select])
+        .args(["-show_entries", &format!("stream={fields}"), "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.is_empty() {
+        Some(Vec::new())
+    } else {
+        Some(line.split(',').map(|x| x.trim().to_string()).collect())
+    }
 }
 
 /// Duration in seconds via ffprobe (ships with ffmpeg). None if unavailable.
