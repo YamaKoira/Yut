@@ -4,6 +4,8 @@ A small command line tool for cutting a clip out of a video with ffmpeg. It can 
 
 I made it because I was tired of typing out the same long ffmpeg commands and waiting on separate tools just to share a clip.
 
+If you want to use it with a GUI, use [Yuva](https://github.com/YamaKoira/Yuva).
+
 ## What you need
 
 - ffmpeg and ffprobe on your PATH (ffprobe normally comes with ffmpeg)
