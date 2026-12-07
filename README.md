@@ -2,6 +2,9 @@
 
 A small command line tool for cutting a clip out of a video with ffmpeg. It can also squash the result down to Discord size, turn it into audio only, or just convert or compress a whole file without cutting anything.
 
+<img width="300" height="300" alt="yuva-readme" src="https://github.com/user-attachments/assets/b1d62f85-f055-4d58-bc91-953c85edcc25" />
+
+
 I made it because I was tired of typing out the same long ffmpeg commands and waiting on separate tools just to share a clip.
 
 If you want to use it with a GUI, use [Yuva](https://github.com/YamaKoira/Yuva).
