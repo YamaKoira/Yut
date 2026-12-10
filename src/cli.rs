@@ -1,4 +1,5 @@
 use crate::compress;
+use crate::crop::Crop;
 use crate::format::{Format, VideoCodec};
 use crate::timecode::{self, Microwave};
 use crate::Result;
@@ -11,7 +12,7 @@ yut - cut a clip out of a video with ffmpeg, or just convert/compress a whole fi
 
 USAGE:
     yut <file> <start> <end> [options]    cut a clip
-    yut <file> <options>                  whole file (needs dc, a format, or h265)
+    yut <file> <options>                  whole file (needs dc, a format, h265 or a crop)
     (file, then start and end, always come first and in that order)
 
 TIMESTAMPS ([H][MM]SS, the leading 0 is just padding):
@@ -23,6 +24,11 @@ OPTIONS (any order, after the timestamps):
     <format>  output format; default is the input's own (unknown -> mp4)
                 video: mp4 mov mkv webm      audio only: opus flac mp3 m4a ogg wav
     h265      use H.265 instead of H.264 (mp4 mov mkv). webm is always VP9
+    c WxH     crop to W x H pixels, centred (also: crop WxH)
+    c WxH+X+Y crop to W x H with the top-left corner X px from the left, Y from the top
+                odd sizes are rounded down to even; a box past the edge stops at the edge
+    ac        copy the audio as it is instead of re-encoding it (also: ca)
+                if the output format can't hold that audio, it is re-encoded with a warning
     dc        make a Discord-sized copy (~{mb} MB)
     n         put results in a 'cut' folder next to the input (dc output: cut/dc)
     o         open the finished file with the system default app
@@ -32,6 +38,7 @@ OPTIONS (any order, after the timestamps):
 OUTPUT NAMES:
     cut:          <name>-cut.<ext>      with dc also <name>-cut-dc.<ext>
     whole file:   <name>-conv.<ext>     with dc only <name>-dc.<ext>
+    whole + crop: <name>-crop.<ext>     with dc only <name>-crop-dc.<ext>
 
 EXAMPLES:
     yut file.mp4 036 047
@@ -40,6 +47,8 @@ EXAMPLES:
     yut clip.mov dc              (compress the whole file)
     yut clip.mkv dc webm o       (compress the whole file as webm and open it)
     yut talk.mp4 mp3             (just the sound, whole file)
+    yut file.mp4 035 055 c 470x450+120+40 ac
+    yut clip.mp4 crop 1080x1080 dc   (crop the whole file to a centred square)
 ",
         mb = compress::TARGET_MB
     )
@@ -65,6 +74,8 @@ pub struct Args {
     pub format: Option<Format>,
     /// None = default (h264)
     pub codec: Option<VideoCodec>,
+    pub crop: Option<Crop>,
+    pub audio_copy: bool,
 }
 
 pub enum Parsed {
@@ -73,7 +84,7 @@ pub enum Parsed {
 }
 
 const OPTION_WORDS: &[&str] = &[
-    "dc", "n", "new", "o", "open", "d", "trash", "dd", "del", "delete", "h264", "x264", "h265", "x265", "hevc",
+    "dc", "n", "new", "o", "open", "d", "trash", "dd", "del", "delete", "h264", "x264", "h265", "x265", "hevc", "c", "crop", "ac", "ca",
 ];
 
 fn is_option(tok: &str) -> bool {
@@ -130,9 +141,23 @@ pub fn parse(argv: Vec<String>) -> Result<Parsed> {
     let mut format: Option<Format> = None;
     let mut codec: Option<VideoCodec> = None;
 
-    for opt in &argv[opts_from..] {
+    let mut crop: Option<Crop> = None;
+    let mut audio_copy = false;
+
+    let mut opts = argv[opts_from..].iter();
+    while let Some(opt) = opts.next() {
         let lower = opt.to_lowercase();
         match lower.as_str() {
+            "c" | "crop" => {
+                let Some(size) = opts.next() else {
+                    return Err(format!("'{opt}' needs a size after it, like {opt} 470x450 or {opt} 470x450+120+40").into());
+                };
+                if crop.is_some() {
+                    return Err("more than one crop given, pick one".into());
+                }
+                crop = Some(Crop::parse(size)?);
+            }
+            "ac" | "ca" => audio_copy = true,
             "dc" => dc = true,
             "n" | "new" => new = true,
             "o" | "open" => open = true,
@@ -162,11 +187,16 @@ pub fn parse(argv: Vec<String>) -> Result<Parsed> {
         }
     }
 
-    if range.is_none() && !(dc || format.is_some() || codec.is_some()) {
-        return Err("nothing to do: for a whole file add dc, a format (webm, mp3...) or h265, or give <start> <end>".into());
+    if range.is_none() && !(dc || format.is_some() || codec.is_some() || crop.is_some()) {
+        return Err(
+            "nothing to do: for a whole file add dc, a format (webm, mp3...), h265 or a crop, or give <start> <end>".into(),
+        );
+    }
+    if crop.is_some() && format.is_some_and(|f| f.is_audio()) {
+        return Err("can't crop an audio-only output, pick a video format (mp4, mov, mkv, webm)".into());
     }
 
-    Ok(Parsed::Run(Args { input, range, dc, new, open, remove, format, codec }))
+    Ok(Parsed::Run(Args { input, range, dc, new, open, remove, format, codec, crop, audio_copy }))
 }
 
 fn set_codec(slot: &mut Option<VideoCodec>, new: VideoCodec) -> Result<()> {
@@ -219,6 +249,27 @@ mod tests {
     fn timestamps_must_come_right_after_the_file() {
         assert!(p(&["a.mp4", "dc", "036", "047"]).is_err());
         assert!(p(&["a.mp4", "036"]).is_err());
+    }
+
+    #[test]
+    fn crop_and_audio_copy() {
+        let a = run(&["a.mp4", "035", "055", "d", "dc", "n", "c", "470x450", "ac"]);
+        assert_eq!(a.crop, Some(Crop { w: 470, h: 450, pos: None }));
+        assert!(a.audio_copy && a.dc && a.new);
+        let a = run(&["a.mp4", "CROP", "470x450+120+40", "ca"]);
+        assert!(a.range.is_none());
+        assert_eq!(a.crop.unwrap().pos, Some((120, 40)));
+        assert!(a.audio_copy);
+    }
+
+    #[test]
+    fn crop_mistakes() {
+        assert!(p(&["a.mp4", "036", "047", "c"]).is_err());
+        assert!(p(&["a.mp4", "036", "047", "c", "dc"]).is_err());
+        assert!(p(&["a.mp4", "c", "4x4", "c", "6x6"]).is_err());
+        assert!(p(&["a.mp4", "c", "470x450", "mp3"]).is_err());
+        // audio copy alone is not something to do for a whole file
+        assert!(p(&["a.mp4", "ac"]).is_err());
     }
 
     #[test]

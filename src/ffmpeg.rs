@@ -1,4 +1,5 @@
 use crate::codec;
+use crate::crop::{self, Crop};
 use crate::format::{Format, VideoCodec};
 use crate::{timecode, Result};
 use std::io::ErrorKind;
@@ -24,9 +25,23 @@ pub fn run(mut cmd: Command) -> Result<()> {
     }
 }
 
+/// Extra work on top of the plain encode.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Extras {
+    pub crop: Option<Crop>,
+    pub audio_copy: bool,
+}
+
 /// Encode `input` to `output` as `fmt`, optionally only the (start, end) range in seconds.
 /// Re-encodes so cuts are frame accurate (stream copy can only cut on keyframes).
-pub fn encode(input: &Path, output: &Path, range: Option<(f64, f64)>, fmt: Format, codec: VideoCodec) -> Result<()> {
+pub fn encode(
+    input: &Path,
+    output: &Path,
+    range: Option<(f64, f64)>,
+    fmt: Format,
+    codec: VideoCodec,
+    extras: Extras,
+) -> Result<()> {
     let mut cmd = base();
     if let Some((start, _)) = range {
         // Seeking before -i is fast and frame accurate when re-encoding.
@@ -42,10 +57,14 @@ pub fn encode(input: &Path, output: &Path, range: Option<(f64, f64)>, fmt: Forma
     } else {
         // First video stream, first audio stream if there is one.
         cmd.args(["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"])
-            .args(["-vf", codec::SCALE_EVEN]);
+            .args(["-vf", &crop::chain(extras.crop.as_ref(), codec::SCALE_EVEN)]);
         codec::video_quality(&mut cmd, fmt, codec);
     }
-    codec::audio_quality(&mut cmd, fmt);
+    if extras.audio_copy && copyable_audio(input, fmt) {
+        cmd.args(["-c:a", "copy"]);
+    } else {
+        codec::audio_quality(&mut cmd, fmt);
+    }
     codec::container(&mut cmd, fmt);
     cmd.arg(output);
     run(cmd)?;
@@ -55,6 +74,47 @@ pub fn encode(input: &Path, output: &Path, range: Option<(f64, f64)>, fmt: Forma
         return Err("ffmpeg produced no output - is the cut range inside the video?".into());
     }
     Ok(())
+}
+
+/// Codec name of the first audio stream. None = no audio stream, or ffprobe failed.
+pub fn audio_codec(path: &Path) -> Option<String> {
+    probe(path, "a:0", "codec_name").and_then(|v| v.into_iter().next())
+}
+
+/// For `ac`: true if the audio can be copied into `fmt`. Prints a warning when it can't
+/// (and says nothing when there's no audio at all).
+pub fn copyable_audio(path: &Path, fmt: Format) -> bool {
+    match audio_codec(path) {
+        Some(name) if codec::copy_ok(fmt, &name) => true,
+        Some(name) => {
+            eprintln!("yut: warning: {name} audio can't be copied into .{}, re-encoding it instead", fmt.ext());
+            false
+        }
+        None => false,
+    }
+}
+
+/// Average bitrate of the first audio stream in kbps. Uses the stream's bit_rate when the
+/// container has one, otherwise adds up the audio packet sizes (mkv/webm often lack it).
+pub fn audio_kbps(path: &Path, secs: f64) -> Option<f64> {
+    if let Some(v) = probe(path, "a:0", "bit_rate") {
+        if let Some(bps) = v.first().and_then(|b| b.parse::<f64>().ok()).filter(|b| *b > 0.0) {
+            return Some(bps / 1000.0);
+        }
+    }
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "packet=size", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() || secs <= 0.0 {
+        return None;
+    }
+    let bytes: u64 = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().trim_end_matches(',').parse::<u64>().ok())
+        .sum();
+    (bytes > 0).then(|| bytes as f64 * 8.0 / secs / 1000.0)
 }
 
 /// Ask ffprobe for fields of one stream (e.g. select "v:0", fields "codec_name,pix_fmt").

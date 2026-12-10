@@ -1,6 +1,7 @@
 mod cli;
 mod codec;
 mod compress;
+mod crop;
 mod ffmpeg;
 mod format;
 mod open;
@@ -45,7 +46,17 @@ fn run(argv: Vec<String>) -> Result<()> {
     }
 
     let (fmt, codec) = format::resolve(&args.input, args.format, args.codec)?;
-    let plan = paths::Plan::new(&args.input, args.new, fmt, args.range.is_none());
+    if args.crop.is_some() && fmt.is_audio() {
+        return Err(format!("can't crop an audio-only output (.{}), pick a video format", fmt.ext()).into());
+    }
+    let extras = ffmpeg::Extras { crop: args.crop, audio_copy: args.audio_copy };
+    if let Some(c) = &args.crop {
+        if c.is_odd() {
+            println!("Note: odd crop sizes are rounded down to even ({}x{} -> {}x{})", c.w, c.h, c.w & !1, c.h & !1);
+        }
+        println!("Cropping to {}", c.describe());
+    }
+    let plan = paths::Plan::new(&args.input, args.new, fmt, args.range.is_none(), args.crop.is_some());
     fs::create_dir_all(&plan.cut_dir)?;
 
     let finished: PathBuf;
@@ -59,10 +70,12 @@ fn run(argv: Vec<String>) -> Result<()> {
                 timecode::pretty(start),
                 timecode::pretty(end)
             );
-            ffmpeg::encode(&args.input, &plan.cut_file, Some((start, end)), fmt, codec)?;
+            ffmpeg::encode(&args.input, &plan.cut_file, Some((start, end)), fmt, codec, extras)?;
             println!("Created: {}", plan.cut_file.display());
+            // The cut file is already cropped: don't crop it twice.
+            let dc_extras = ffmpeg::Extras { crop: None, ..extras };
             finished = if args.dc {
-                make_dc(&plan, fmt, codec, Some(end - start), true, &plan.cut_file)?
+                make_dc(&plan, fmt, codec, Some(end - start), true, &plan.cut_file, dc_extras)?
             } else {
                 plan.cut_file.clone()
             };
@@ -70,10 +83,10 @@ fn run(argv: Vec<String>) -> Result<()> {
         // Whole file: compress straight from the original, or just convert
         None => {
             finished = if args.dc {
-                make_dc(&plan, fmt, codec, None, false, &args.input)?
+                make_dc(&plan, fmt, codec, None, false, &args.input, extras)?
             } else {
                 println!("Converting {} -> .{}", args.input.display(), fmt.ext());
-                ffmpeg::encode(&args.input, &plan.cut_file, None, fmt, codec)?;
+                ffmpeg::encode(&args.input, &plan.cut_file, None, fmt, codec, extras)?;
                 println!("Created: {}", plan.cut_file.display());
                 plan.cut_file.clone()
             };
@@ -111,12 +124,13 @@ fn make_dc(
     fallback_secs: Option<f64>,
     trusted: bool,
     source: &std::path::Path,
+    extras: ffmpeg::Extras,
 ) -> Result<PathBuf> {
     if let Some(dir) = plan.dc_file.parent() {
         fs::create_dir_all(dir)?;
     }
     println!("Compressing for Discord ({} MB)...", compress::TARGET_MB);
-    compress::compress(source, &plan.dc_file, fmt, codec, fallback_secs, trusted)?;
+    compress::compress(source, &plan.dc_file, fmt, codec, fallback_secs, trusted, extras)?;
     println!("Created: {}", plan.dc_file.display());
     Ok(plan.dc_file.clone())
 }

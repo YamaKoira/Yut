@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 pub struct Plan {
     /// Directory the main output is written to (input dir, or <input dir>/cut with `n`).
     pub cut_dir: PathBuf,
-    /// Cut mode: <stem>-cut.<ext>    Whole-file mode: <stem>-conv.<ext>
+    /// Cut mode: <stem>-cut.<ext>    Whole-file mode: <stem>-conv.<ext> (<stem>-crop.<ext> when cropping)
     pub cut_file: PathBuf,
     /// Cut mode: <stem>-cut-dc.<ext> Whole-file mode: <stem>-dc.<ext>
     /// (next to the main output, or in cut/dc with `n`)
@@ -13,7 +13,7 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn new(input: &Path, new: bool, fmt: Format, whole_file: bool) -> Self {
+    pub fn new(input: &Path, new: bool, fmt: Format, whole_file: bool, cropping: bool) -> Self {
         let parent = match input.parent() {
             Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
             _ => PathBuf::from("."),
@@ -23,7 +23,11 @@ impl Plan {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "output".into());
         let ext = fmt.ext();
-        let (main_suffix, dc_suffix) = if whole_file { ("conv", "dc") } else { ("cut", "cut-dc") };
+        let (main_suffix, dc_suffix) = match (whole_file, cropping) {
+            (false, _) => ("cut", "cut-dc"),
+            (true, false) => ("conv", "dc"),
+            (true, true) => ("crop", "crop-dc"),
+        };
 
         let cut_dir = if new { parent.join("cut") } else { parent };
         let cut_file = cut_dir.join(format!("{stem}-{main_suffix}.{ext}"));

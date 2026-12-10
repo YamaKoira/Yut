@@ -1,6 +1,6 @@
 [package]
 name = "yut"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "Cut a clip out of a video with ffmpeg, optionally compress it for Discord"
 

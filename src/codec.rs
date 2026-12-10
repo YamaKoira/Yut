@@ -97,6 +97,23 @@ pub fn audio_bitrate(cmd: &mut Command, fmt: Format, kbps: u64) {
     }
 }
 
+/// Can audio in codec `name` (ffprobe's codec_name) be copied untouched into `fmt`?
+/// Kept on the safe side: only combinations that play back properly.
+pub fn copy_ok(fmt: Format, name: &str) -> bool {
+    match fmt {
+        Format::Mkv => true,
+        Format::Mp4 => matches!(name, "aac" | "mp3" | "alac" | "ac3" | "eac3" | "opus" | "flac"),
+        Format::Mov => matches!(name, "aac" | "mp3" | "alac" | "ac3" | "eac3") || name.starts_with("pcm_"),
+        Format::Webm => matches!(name, "opus" | "vorbis"),
+        Format::Opus => name == "opus",
+        Format::Ogg => matches!(name, "vorbis" | "opus" | "flac"),
+        Format::Mp3 => name == "mp3",
+        Format::M4a => matches!(name, "aac" | "alac"),
+        Format::Flac => name == "flac",
+        Format::Wav => name.starts_with("pcm_"),
+    }
+}
+
 /// Container flags.
 pub fn container(cmd: &mut Command, fmt: Format) {
     if fmt.faststart() {

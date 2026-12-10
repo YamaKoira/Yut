@@ -2,9 +2,6 @@
 
 A small command line tool for cutting a clip out of a video with ffmpeg. It can also squash the result down to Discord size, turn it into audio only, or just convert or compress a whole file without cutting anything.
 
-<img width="300" height="300" alt="yuva-readme" src="https://github.com/user-attachments/assets/b1d62f85-f055-4d58-bc91-953c85edcc25" />
-
-
 I made it because I was tired of typing out the same long ffmpeg commands and waiting on separate tools just to share a clip.
 
 If you want to use it with a GUI, use [Yuva](https://github.com/YamaKoira/Yuva).
@@ -65,6 +62,9 @@ If the seconds or minutes are 60 or higher (like `066`), it just says `microwave
 | `d` | Moves the original file to the trash once everything worked |
 | `dd` | Deletes the original permanently instead |
 | `h265` | Uses H.265 instead of H.264 |
+| `c WxH` | Crops to W x H pixels from the centre (`crop` works too) |
+| `c WxH+X+Y` | Crops to W x H with the top-left corner X pixels from the left and Y from the top |
+| `ac` | Copies the audio as it is instead of re-encoding it (`ca` works too) |
 | a format | Picks the output format, see below |
 
 ## Formats
@@ -77,6 +77,22 @@ By default the output uses the same format as the input, so a mov stays a mov. I
 Video is H.264 with AAC so it plays almost anywhere. Webm is always VP9 with Opus. Even if the input is H.265, you get H.264 unless you ask for `h265`. Webm and the audio formats can't be used with `h265`.
 
 Everything is re-encoded, which keeps cuts frame accurate. It's slower than just copying the streams, but copying can only cut on keyframes and that gets annoying fast with short clips.
+
+## Cropping
+
+```
+yut file.mp4 035 055 c 470x450
+yut file.mp4 035 055 c 470x450+120+40 ac
+yut clip.mp4 crop 1080x1080 dc
+```
+
+The size is in pixels of the video as you see it, so phone videos with rotation metadata crop the right way round. Odd sizes are rounded down to even (most video formats need even sizes), and a box that runs past the edge just stops at the edge.
+
+Cropping a whole file without cutting gives `<name>-crop.<ext>` (or `<name>-crop-dc.<ext>` with `dc`).
+
+## Copying the audio
+
+`ac` keeps the original audio untouched. If the output format can't hold it (AAC into webm, for example) you get a warning and it gets re-encoded like normal. With `dc` the copied audio counts against the 19 MB, and if it would eat too much of it (over 40 %) it gets re-encoded smaller instead.
 
 ## Discord compression
 

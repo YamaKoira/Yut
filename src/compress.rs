@@ -1,5 +1,6 @@
 use crate::codec;
-use crate::ffmpeg;
+use crate::crop;
+use crate::ffmpeg::{self, Extras};
 use crate::format::{Format, VideoCodec};
 use crate::Result;
 use std::fs;
@@ -21,6 +22,10 @@ const MIN_VIDEO_KBPS: f64 = 100.0;
 /// format/codec (the cut file). Otherwise it is checked with ffprobe, and a file that is
 /// already small AND already in the right format/codec is copied; everything else is
 /// re-encoded (never to a bitrate above what the source already had).
+///
+/// `extras.crop` is applied here (whole-file mode); a trusted cut file is already cropped, so
+/// the caller passes no crop for it. With `extras.audio_copy` the audio is kept as it is when
+/// it fits in the budget.
 pub fn compress(
     input: &Path,
     output: &Path,
@@ -28,9 +33,10 @@ pub fn compress(
     codec: VideoCodec,
     fallback_secs: Option<f64>,
     trusted: bool,
+    extras: Extras,
 ) -> Result<()> {
     let size = fs::metadata(input)?.len();
-    let compatible = trusted || is_compatible(input, fmt, codec);
+    let compatible = trusted || (extras.crop.is_none() && is_compatible(input, fmt, codec, extras.audio_copy));
 
     if size <= TARGET_BYTES && compatible {
         fs::copy(input, output)?;
@@ -39,7 +45,7 @@ pub fn compress(
     }
 
     if fmt.is_lossless() {
-        return lossless(input, output, fmt, codec, compatible);
+        return lossless(input, output, fmt, codec, compatible, extras);
     }
 
     let secs = ffmpeg::duration(input)
@@ -55,7 +61,7 @@ pub fn compress(
     if fmt.is_audio() {
         audio_only(input, output, fmt, total_kbps, secs)?;
     } else {
-        video(input, output, fmt, codec, total_kbps, secs)?;
+        video(input, output, fmt, codec, total_kbps, secs, extras)?;
     }
 
     let out_size = fs::metadata(output)?.len();
@@ -69,7 +75,7 @@ pub fn compress(
 }
 
 /// flac/wav can't be shrunk, only converted. Works only if the converted file happens to fit.
-fn lossless(input: &Path, output: &Path, fmt: Format, codec: VideoCodec, compatible: bool) -> Result<()> {
+fn lossless(input: &Path, output: &Path, fmt: Format, codec: VideoCodec, compatible: bool, extras: Extras) -> Result<()> {
     let too_big = || {
         format!(
             "{} is lossless and can't be shrunk to {TARGET_MB} MB - use opus, mp3, m4a or ogg",
@@ -80,7 +86,7 @@ fn lossless(input: &Path, output: &Path, fmt: Format, codec: VideoCodec, compati
         // Already in this format, and bigger than the target.
         return Err(too_big().into());
     }
-    ffmpeg::encode(input, output, None, fmt, codec)?;
+    ffmpeg::encode(input, output, None, fmt, codec, extras)?;
     if fs::metadata(output)?.len() > TARGET_BYTES {
         let _ = fs::remove_file(output);
         return Err(too_big().into());
@@ -90,7 +96,8 @@ fn lossless(input: &Path, output: &Path, fmt: Format, codec: VideoCodec, compati
 
 /// Is the file already in exactly the format/codec we would produce?
 /// Checks the extension, the stream codecs and (for video) yuv420p.
-fn is_compatible(input: &Path, fmt: Format, codec: VideoCodec) -> bool {
+/// With `audio_copy`, any audio that may be copied into `fmt` counts as right.
+fn is_compatible(input: &Path, fmt: Format, codec: VideoCodec, audio_copy: bool) -> bool {
     if Format::from_path(input) != Some(fmt) {
         return false;
     }
@@ -101,7 +108,7 @@ fn is_compatible(input: &Path, fmt: Format, codec: VideoCodec) -> bool {
     };
     match &audio {
         Some(a) => {
-            let ok = match fmt {
+            let ok = (audio_copy && codec::copy_ok(fmt, a)) || match fmt {
                 Format::Mp4 | Format::Mov | Format::Mkv | Format::M4a => a == "aac",
                 Format::Webm | Format::Opus => a == "opus",
                 Format::Mp3 => a == "mp3",
@@ -162,14 +169,48 @@ fn audio_only(input: &Path, output: &Path, fmt: Format, total_kbps: f64, secs: f
     Ok(())
 }
 
-fn video(input: &Path, output: &Path, fmt: Format, vcodec: VideoCodec, total_kbps: f64, secs: f64) -> Result<()> {
+/// What happens to the sound in the Discord copy.
+#[derive(Debug, Clone, Copy)]
+enum AudioOut {
+    None,
+    Copy,
+    Encode(u64),
+}
+
+/// Copied audio may take at most this share of the size budget; above it, re-encode instead.
+const MAX_COPY_SHARE: f64 = 0.4;
+
+#[allow(clippy::too_many_arguments)]
+fn video(
+    input: &Path,
+    output: &Path,
+    fmt: Format,
+    vcodec: VideoCodec,
+    total_kbps: f64,
+    secs: f64,
+    extras: Extras,
+) -> Result<()> {
     let audio = ffmpeg::has_audio(input).unwrap_or(true);
-    let audio_kbps = if !audio {
-        0.0
-    } else if total_kbps < 400.0 {
-        64.0
+    let encoded_kbps = if total_kbps < 400.0 { 64.0 } else { 128.0 };
+
+    let (audio_out, audio_kbps) = if !audio {
+        (AudioOut::None, 0.0)
+    } else if extras.audio_copy && ffmpeg::copyable_audio(input, fmt) {
+        match ffmpeg::audio_kbps(input, secs) {
+            Some(k) if k <= total_kbps * MAX_COPY_SHARE => (AudioOut::Copy, k.ceil()),
+            Some(k) => {
+                println!(
+                    "Copied audio would take {k:.0} of the {total_kbps:.0} kbps budget, re-encoding it at {encoded_kbps:.0} kbps to fit"
+                );
+                (AudioOut::Encode(encoded_kbps as u64), encoded_kbps)
+            }
+            None => {
+                eprintln!("yut: warning: couldn't measure the audio bitrate, re-encoding it to stay on target");
+                (AudioOut::Encode(encoded_kbps as u64), encoded_kbps)
+            }
+        }
     } else {
-        128.0
+        (AudioOut::Encode(encoded_kbps as u64), encoded_kbps)
     };
 
     let mut video_kbps = total_kbps - audio_kbps;
@@ -186,7 +227,10 @@ fn video(input: &Path, output: &Path, fmt: Format, vcodec: VideoCodec, total_kbp
         _ => None,
     };
 
-    println!("Target: video {video_kbps} kbps, audio {audio_kbps} kbps over {secs:.1} s");
+    match audio_out {
+        AudioOut::Copy => println!("Target: video {video_kbps} kbps, audio copied (~{audio_kbps:.0} kbps) over {secs:.1} s"),
+        _ => println!("Target: video {video_kbps} kbps, audio {audio_kbps} kbps over {secs:.1} s"),
+    }
 
     let log = std::env::temp_dir().join(format!("yut-{}-2pass", std::process::id()));
 
@@ -195,7 +239,7 @@ fn video(input: &Path, output: &Path, fmt: Format, vcodec: VideoCodec, total_kbp
     let mut kbps = video_kbps;
     let mut result = Ok(());
     for attempt in 1..=2 {
-        result = two_pass(input, output, fmt, vcodec, kbps, audio_kbps as u64, audio, short_side, &log);
+        result = two_pass(input, output, fmt, vcodec, kbps, audio_out, short_side, extras.crop.as_ref(), &log);
         cleanup(&log);
         if result.is_err() {
             break;
@@ -225,17 +269,19 @@ fn two_pass(
     fmt: Format,
     vcodec: VideoCodec,
     video_kbps: u64,
-    audio_kbps: u64,
-    audio: bool,
+    audio_out: AudioOut,
     short_side: Option<u32>,
+    crop: Option<&crop::Crop>,
     log: &Path,
 ) -> Result<()> {
+    let last = match short_side {
+        Some(w) => scale_filter(w),
+        None => codec::SCALE_EVEN.to_string(),
+    };
+    let vf = crop::chain(crop, &last);
     let video_args = |cmd: &mut Command, pass: &str| {
         cmd.arg("-i").arg(input).args(["-map", "0:v:0", "-sn", "-dn"]);
-        match short_side {
-            Some(w) => cmd.args(["-vf", &scale_filter(w)]),
-            None => cmd.args(["-vf", codec::SCALE_EVEN]),
-        };
+        cmd.args(["-vf", &vf]);
         codec::video_bitrate(cmd, fmt, vcodec, video_kbps);
         cmd.args(["-pass", pass]).arg("-passlogfile").arg(log);
     };
@@ -249,11 +295,17 @@ fn two_pass(
     println!("Pass 2/2");
     let mut p2 = ffmpeg::base();
     video_args(&mut p2, "2");
-    if audio {
-        p2.args(["-map", "0:a:0?"]);
-        codec::audio_bitrate(&mut p2, fmt, audio_kbps);
-    } else {
-        p2.arg("-an");
+    match audio_out {
+        AudioOut::None => {
+            p2.arg("-an");
+        }
+        AudioOut::Copy => {
+            p2.args(["-map", "0:a:0?", "-c:a", "copy"]);
+        }
+        AudioOut::Encode(kbps) => {
+            p2.args(["-map", "0:a:0?"]);
+            codec::audio_bitrate(&mut p2, fmt, kbps);
+        }
     }
     codec::container(&mut p2, fmt);
     p2.arg(output);
