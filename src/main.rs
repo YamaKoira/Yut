@@ -38,6 +38,10 @@ fn run(argv: Vec<String>) -> Result<()> {
             println!("{}", cli::usage());
             return Ok(());
         }
+        cli::Parsed::Version => {
+            println!("yut {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         cli::Parsed::Run(a) => a,
     };
 

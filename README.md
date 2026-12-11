@@ -91,6 +91,10 @@ The size is in pixels of the video as you see it, so phone videos with rotation 
 
 Cropping a whole file without cutting gives `<name>-crop.<ext>` (or `<name>-crop-dc.<ext>` with `dc`).
 
+## Version
+
+`yut --version` (or `-V`) prints the version; the help (`yut --help`) shows it in its first line too.
+
 ## Muting
 
 `m` leaves the sound out of the result completely (no silent track). A whole file with nothing but `m` (`yut clip.mp4 m`) keeps its picture exactly as it was, without re-encoding, and is saved as `<name>-mute.<ext>`. With `dc`, the whole size budget goes to the picture. Muting an audio-only output is an error, since nothing would be left.

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 pub fn usage() -> String {
     format!(
         "\
-yut - cut a clip out of a video with ffmpeg, or just convert/compress a whole file
+yut {version} - cut a clip out of a video with ffmpeg, or just convert/compress a whole file
 
 USAGE:
     yut <file> <start> <end> [options]    cut a clip
@@ -60,7 +60,8 @@ EXAMPLES:
     yut clip.mp4 m               (the whole file without sound, video untouched)
     yut song.flac 130 215 opus   (cut a piece of a song)
 ",
-        mb = compress::TARGET_MB
+        mb = compress::TARGET_MB,
+        version = env!("CARGO_PKG_VERSION")
     )
 }
 
@@ -93,6 +94,7 @@ pub struct Args {
 pub enum Parsed {
     Run(Args),
     Help,
+    Version,
 }
 
 const OPTION_WORDS: &[&str] = &[
@@ -115,6 +117,9 @@ fn stamp(label: &str, raw: &str) -> Result<f64> {
 }
 
 pub fn parse(argv: Vec<String>) -> Result<Parsed> {
+    if argv.iter().any(|a| a == "-V" || a == "--version") {
+        return Ok(Parsed::Version);
+    }
     if argv.is_empty() || argv.iter().any(|a| a == "-h" || a == "--help" || a == "help") {
         return Ok(Parsed::Help);
     }
@@ -237,7 +242,7 @@ mod tests {
     fn run(a: &[&str]) -> Args {
         match p(a).unwrap() {
             Parsed::Run(args) => args,
-            Parsed::Help => panic!("got help"),
+            Parsed::Help | Parsed::Version => panic!("got help/version"),
         }
     }
 
@@ -277,6 +282,12 @@ mod tests {
         assert!(a.range.is_none());
         assert_eq!(a.crop.unwrap().pos, Some((120, 40)));
         assert!(a.audio_copy);
+    }
+
+    #[test]
+    fn version() {
+        assert!(matches!(p(&["--version"]).unwrap(), Parsed::Version));
+        assert!(matches!(p(&["-V"]).unwrap(), Parsed::Version));
     }
 
     #[test]
