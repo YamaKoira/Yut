@@ -82,11 +82,50 @@ impl VideoCodec {
     }
 }
 
+/// Codec names of lossless audio (a sound-only file in one of these defaults to flac).
+fn lossless_audio(codec: &str) -> bool {
+    codec.starts_with("pcm_") || matches!(codec, "flac" | "alac" | "ape" | "wavpack" | "tta" | "mlp" | "truehd")
+}
+
+/// The output format for a sound-only input that has no format of its own here (aac, wma, aiff, m4b...).
+fn audio_default(audio_codec: Option<&str>) -> Format {
+    match audio_codec {
+        Some(c) if lossless_audio(c) => Format::Flac,
+        _ => Format::M4a,
+    }
+}
+
 /// Work out the final format and codec.
-/// Format: explicit option, else the input's own extension, else mp4.
+/// Format: explicit option, else the input's own extension, else mp4. A sound-only input stays sound:
+/// its own format if Yut can write it, otherwise flac (lossless sources) or m4a.
 /// Codec: h264 unless h265 was asked for.
-pub fn resolve(input: &Path, format: Option<Format>, codec: Option<VideoCodec>) -> Result<(Format, VideoCodec)> {
-    let fmt = format.or_else(|| Format::from_path(input)).unwrap_or(Format::Mp4);
+/// `has_video`: whether the input has real video (album art doesn't count); `audio_codec`: its first audio stream.
+pub fn resolve(
+    input: &Path,
+    format: Option<Format>,
+    codec: Option<VideoCodec>,
+    has_video: bool,
+    audio_codec: Option<&str>,
+) -> Result<(Format, VideoCodec)> {
+    if let Some(f) = format {
+        if !f.is_audio() && !has_video {
+            return Err(format!(
+                "{} has no video, so it can't become .{} - pick an audio format (opus flac mp3 m4a ogg wav)",
+                input.display(),
+                f.ext()
+            )
+            .into());
+        }
+    }
+    let fmt = match format {
+        Some(f) => f,
+        None => match Format::from_path(input) {
+            Some(f) if f.is_audio() || has_video => f,
+            // A video container with only sound in it (an .mkv or .webm of music), or an unknown extension.
+            _ if !has_video => audio_default(audio_codec),
+            _ => Format::Mp4,
+        },
+    };
 
     if let Some(c) = codec {
         if fmt == Format::Webm {
@@ -101,4 +140,23 @@ pub fn resolve(input: &Path, format: Option<Format>, codec: Option<VideoCodec>) 
         }
     }
     Ok((fmt, codec.unwrap_or(VideoCodec::H264)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sound_only_inputs_stay_sound() {
+        let r = |name: &str, fmt: Option<Format>, video: bool, codec: Option<&str>| resolve(Path::new(name), fmt, None, video, codec);
+        assert_eq!(r("song.mp3", None, false, Some("mp3")).unwrap().0, Format::Mp3);
+        assert_eq!(r("song.aac", None, false, Some("aac")).unwrap().0, Format::M4a);
+        assert_eq!(r("song.aiff", None, false, Some("pcm_s16be")).unwrap().0, Format::Flac);
+        assert_eq!(r("album.mkv", None, false, Some("flac")).unwrap().0, Format::Flac);
+        assert_eq!(r("song.aac", Some(Format::Opus), false, Some("aac")).unwrap().0, Format::Opus);
+        assert!(r("song.mp3", Some(Format::Mp4), false, Some("mp3")).is_err());
+        // Videos are as before.
+        assert_eq!(r("clip.avi", None, true, Some("mp3")).unwrap().0, Format::Mp4);
+        assert_eq!(r("clip.webm", None, true, Some("opus")).unwrap().0, Format::Webm);
+    }
 }

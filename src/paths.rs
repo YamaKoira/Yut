@@ -13,7 +13,8 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn new(input: &Path, new: bool, fmt: Format, whole_file: bool, cropping: bool) -> Self {
+    /// `muting`: a whole file whose only change is the sound (named -mute; a crop or format change names it).
+    pub fn new(input: &Path, new: bool, fmt: Format, whole_file: bool, cropping: bool, muting: bool) -> Self {
         let parent = match input.parent() {
             Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
             _ => PathBuf::from("."),
@@ -23,10 +24,11 @@ impl Plan {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "output".into());
         let ext = fmt.ext();
-        let (main_suffix, dc_suffix) = match (whole_file, cropping) {
-            (false, _) => ("cut", "cut-dc"),
-            (true, false) => ("conv", "dc"),
-            (true, true) => ("crop", "crop-dc"),
+        let (main_suffix, dc_suffix) = match (whole_file, cropping, muting) {
+            (false, _, _) => ("cut", "cut-dc"),
+            (true, true, _) => ("crop", "crop-dc"),
+            (true, false, true) => ("mute", "mute-dc"),
+            (true, false, false) => ("conv", "dc"),
         };
 
         let cut_dir = if new { parent.join("cut") } else { parent };

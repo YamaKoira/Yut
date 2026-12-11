@@ -45,18 +45,34 @@ fn run(argv: Vec<String>) -> Result<()> {
         return Err(format!("input file not found: {}", args.input.display()).into());
     }
 
-    let (fmt, codec) = format::resolve(&args.input, args.format, args.codec)?;
+    // Real video or just sound (album art doesn't count)? Unknown (no ffprobe): treat it as video, as before.
+    let has_video = ffmpeg::has_video(&args.input).unwrap_or(true);
+    let in_audio = ffmpeg::audio_codec(&args.input);
+    let (fmt, codec) = format::resolve(&args.input, args.format, args.codec, has_video, in_audio.as_deref())?;
+    if args.mute && fmt.is_audio() {
+        return Err("this file has no video, so muting it would leave nothing".into());
+    }
+    if args.mute && args.audio_copy {
+        println!("Note: muting, so ac does nothing");
+    }
     if args.crop.is_some() && fmt.is_audio() {
         return Err(format!("can't crop an audio-only output (.{}), pick a video format", fmt.ext()).into());
     }
-    let extras = ffmpeg::Extras { crop: args.crop, audio_copy: args.audio_copy };
+    // A whole file where only the sound goes: copy the picture as it is.
+    let copy_video = args.mute
+        && args.range.is_none()
+        && args.crop.is_none()
+        && args.codec.is_none()
+        && format::Format::from_path(&args.input) == Some(fmt);
+    let extras = ffmpeg::Extras { crop: args.crop, audio_copy: args.audio_copy && !args.mute, mute: args.mute, copy_video };
     if let Some(c) = &args.crop {
         if c.is_odd() {
             println!("Note: odd crop sizes are rounded down to even ({}x{} -> {}x{})", c.w, c.h, c.w & !1, c.h & !1);
         }
         println!("Cropping to {}", c.describe());
     }
-    let plan = paths::Plan::new(&args.input, args.new, fmt, args.range.is_none(), args.crop.is_some());
+    let muting_only = args.mute && args.format.is_none() && args.codec.is_none();
+    let plan = paths::Plan::new(&args.input, args.new, fmt, args.range.is_none(), args.crop.is_some(), muting_only);
     fs::create_dir_all(&plan.cut_dir)?;
 
     let finished: PathBuf;
@@ -73,7 +89,8 @@ fn run(argv: Vec<String>) -> Result<()> {
             ffmpeg::encode(&args.input, &plan.cut_file, Some((start, end)), fmt, codec, extras)?;
             println!("Created: {}", plan.cut_file.display());
             // The cut file is already cropped: don't crop it twice.
-            let dc_extras = ffmpeg::Extras { crop: None, ..extras };
+            // Or muted twice, or its picture copied from a different file.
+            let dc_extras = ffmpeg::Extras { crop: None, copy_video: false, ..extras };
             finished = if args.dc {
                 make_dc(&plan, fmt, codec, Some(end - start), true, &plan.cut_file, dc_extras)?
             } else {
@@ -83,7 +100,7 @@ fn run(argv: Vec<String>) -> Result<()> {
         // Whole file: compress straight from the original, or just convert
         None => {
             finished = if args.dc {
-                make_dc(&plan, fmt, codec, None, false, &args.input, extras)?
+                make_dc(&plan, fmt, codec, None, false, &args.input, ffmpeg::Extras { copy_video: false, ..extras })?
             } else {
                 println!("Converting {} -> .{}", args.input.display(), fmt.ext());
                 ffmpeg::encode(&args.input, &plan.cut_file, None, fmt, codec, extras)?;

@@ -30,6 +30,10 @@ pub fn run(mut cmd: Command) -> Result<()> {
 pub struct Extras {
     pub crop: Option<Crop>,
     pub audio_copy: bool,
+    /// Leave the sound out.
+    pub mute: bool,
+    /// Copy the video stream as it is (a whole file where nothing but muting changes).
+    pub copy_video: bool,
 }
 
 /// Encode `input` to `output` as `fmt`, optionally only the (start, end) range in seconds.
@@ -52,15 +56,24 @@ pub fn encode(
         cmd.args(["-t", &timecode::ffmpeg(end - start)]);
     }
 
+    let mute = extras.mute && !fmt.is_audio();
     if fmt.is_audio() {
         cmd.args(["-map", "0:a:0", "-vn", "-sn", "-dn"]);
+    } else if extras.copy_video {
+        // Nothing about the picture changes: copy it, no re-encode.
+        cmd.args(["-map", "0:v:0", "-sn", "-dn", "-c:v", "copy"]);
     } else {
-        // First video stream, first audio stream if there is one.
-        cmd.args(["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"])
-            .args(["-vf", &crop::chain(extras.crop.as_ref(), codec::SCALE_EVEN)]);
+        // First video stream, first audio stream if there is one (none when muting).
+        cmd.args(["-map", "0:v:0"]);
+        if !mute {
+            cmd.args(["-map", "0:a:0?"]);
+        }
+        cmd.args(["-sn", "-dn"]).args(["-vf", &crop::chain(extras.crop.as_ref(), codec::SCALE_EVEN)]);
         codec::video_quality(&mut cmd, fmt, codec);
     }
-    if extras.audio_copy && copyable_audio(input, fmt) {
+    if mute {
+        cmd.arg("-an");
+    } else if extras.audio_copy && copyable_audio(input, fmt) {
         cmd.args(["-c:a", "copy"]);
     } else {
         codec::audio_quality(&mut cmd, fmt);
@@ -150,6 +163,22 @@ pub fn duration(path: &Path) -> Option<f64> {
         return None;
     }
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// Whether the file has real video: a video stream that isn't album art (mp3/flac/m4a covers show up as a
+/// one-picture video stream). None if ffprobe is unavailable.
+pub fn has_video(path: &Path) -> Option<bool> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v"])
+        .args(["-show_entries", "stream=codec_type:stream_disposition=attached_pic", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    // One line per video stream: "video,0" (real) or "video,1" (attached picture).
+    Some(String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim().ends_with(",0") || l.trim() == "video"))
 }
 
 /// Whether the file has an audio stream. None if ffprobe is unavailable.

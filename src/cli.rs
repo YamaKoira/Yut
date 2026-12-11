@@ -29,16 +29,23 @@ OPTIONS (any order, after the timestamps):
                 odd sizes are rounded down to even; a box past the edge stops at the edge
     ac        copy the audio as it is instead of re-encoding it (also: ca)
                 if the output format can't hold that audio, it is re-encoded with a warning
+    m         mute: leave the sound out entirely (also: mute). ac does nothing with m
+                a whole file with only m keeps its video untouched (no re-encode)
     dc        make a Discord-sized copy (~{mb} MB)
     n         put results in a 'cut' folder next to the input (dc output: cut/dc)
     o         open the finished file with the system default app
     d         move the original file to the trash when everything succeeded
     dd        delete the original permanently instead
 
+AUDIO FILES (mp3, flac, opus, m4a, ogg, wav, aac, wma, aiff...):
+    cut and convert them like videos; the output stays audio. Files Yut has no output
+    format for become flac (lossless sources) or m4a. Crops, h265 and m are for video.
+
 OUTPUT NAMES:
     cut:          <name>-cut.<ext>      with dc also <name>-cut-dc.<ext>
     whole file:   <name>-conv.<ext>     with dc only <name>-dc.<ext>
     whole + crop: <name>-crop.<ext>     with dc only <name>-crop-dc.<ext>
+    whole + m:    <name>-mute.<ext>     with dc only <name>-mute-dc.<ext>
 
 EXAMPLES:
     yut file.mp4 036 047
@@ -49,6 +56,9 @@ EXAMPLES:
     yut talk.mp4 mp3             (just the sound, whole file)
     yut file.mp4 035 055 c 470x450+120+40 ac
     yut clip.mp4 crop 1080x1080 dc   (crop the whole file to a centred square)
+    yut file.mp4 035 055 m       (a clip without sound)
+    yut clip.mp4 m               (the whole file without sound, video untouched)
+    yut song.flac 130 215 opus   (cut a piece of a song)
 ",
         mb = compress::TARGET_MB
     )
@@ -76,6 +86,8 @@ pub struct Args {
     pub codec: Option<VideoCodec>,
     pub crop: Option<Crop>,
     pub audio_copy: bool,
+    /// Leave the sound out entirely.
+    pub mute: bool,
 }
 
 pub enum Parsed {
@@ -84,7 +96,7 @@ pub enum Parsed {
 }
 
 const OPTION_WORDS: &[&str] = &[
-    "dc", "n", "new", "o", "open", "d", "trash", "dd", "del", "delete", "h264", "x264", "h265", "x265", "hevc", "c", "crop", "ac", "ca",
+    "dc", "n", "new", "o", "open", "d", "trash", "dd", "del", "delete", "h264", "x264", "h265", "x265", "hevc", "c", "crop", "ac", "ca", "m", "mute",
 ];
 
 fn is_option(tok: &str) -> bool {
@@ -143,6 +155,7 @@ pub fn parse(argv: Vec<String>) -> Result<Parsed> {
 
     let mut crop: Option<Crop> = None;
     let mut audio_copy = false;
+    let mut mute = false;
 
     let mut opts = argv[opts_from..].iter();
     while let Some(opt) = opts.next() {
@@ -158,6 +171,7 @@ pub fn parse(argv: Vec<String>) -> Result<Parsed> {
                 crop = Some(Crop::parse(size)?);
             }
             "ac" | "ca" => audio_copy = true,
+            "m" | "mute" => mute = true,
             "dc" => dc = true,
             "n" | "new" => new = true,
             "o" | "open" => open = true,
@@ -187,16 +201,19 @@ pub fn parse(argv: Vec<String>) -> Result<Parsed> {
         }
     }
 
-    if range.is_none() && !(dc || format.is_some() || codec.is_some() || crop.is_some()) {
+    if range.is_none() && !(dc || format.is_some() || codec.is_some() || crop.is_some() || mute) {
         return Err(
-            "nothing to do: for a whole file add dc, a format (webm, mp3...), h265 or a crop, or give <start> <end>".into(),
+            "nothing to do: for a whole file add dc, a format (webm, mp3...), h265, a crop or m, or give <start> <end>".into(),
         );
+    }
+    if mute && format.is_some_and(|f| f.is_audio()) {
+        return Err("can't mute an audio-only output, nothing would be left (pick a video format)".into());
     }
     if crop.is_some() && format.is_some_and(|f| f.is_audio()) {
         return Err("can't crop an audio-only output, pick a video format (mp4, mov, mkv, webm)".into());
     }
 
-    Ok(Parsed::Run(Args { input, range, dc, new, open, remove, format, codec, crop, audio_copy }))
+    Ok(Parsed::Run(Args { input, range, dc, new, open, remove, format, codec, crop, audio_copy, mute }))
 }
 
 fn set_codec(slot: &mut Option<VideoCodec>, new: VideoCodec) -> Result<()> {
@@ -260,6 +277,19 @@ mod tests {
         assert!(a.range.is_none());
         assert_eq!(a.crop.unwrap().pos, Some((120, 40)));
         assert!(a.audio_copy);
+    }
+
+    #[test]
+    fn mute() {
+        let a = run(&["a.mp4", "035", "055", "m"]);
+        assert!(a.mute && a.range.is_some());
+        // Mute alone is something to do for a whole file.
+        assert!(run(&["a.mp4", "MUTE"]).mute);
+        // ac is accepted next to m (main ignores it with a note).
+        let a = run(&["a.mp4", "035", "055", "m", "ac"]);
+        assert!(a.mute && a.audio_copy);
+        // Nothing would be left of an audio-only output.
+        assert!(p(&["a.mp4", "035", "055", "m", "mp3"]).is_err());
     }
 
     #[test]

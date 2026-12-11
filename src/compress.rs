@@ -36,7 +36,9 @@ pub fn compress(
     extras: Extras,
 ) -> Result<()> {
     let size = fs::metadata(input)?.len();
-    let compatible = trusted || (extras.crop.is_none() && is_compatible(input, fmt, codec, extras.audio_copy));
+    // A file with sound can't be passed through as it is when it should be muted.
+    let sound_to_drop = extras.mute && !fmt.is_audio() && ffmpeg::has_audio(input).unwrap_or(true);
+    let compatible = trusted || (extras.crop.is_none() && !sound_to_drop && is_compatible(input, fmt, codec, extras.audio_copy));
 
     if size <= TARGET_BYTES && compatible {
         fs::copy(input, output)?;
@@ -190,7 +192,8 @@ fn video(
     secs: f64,
     extras: Extras,
 ) -> Result<()> {
-    let audio = ffmpeg::has_audio(input).unwrap_or(true);
+    // Muted: no sound, and the whole budget goes to the picture.
+    let audio = !extras.mute && ffmpeg::has_audio(input).unwrap_or(true);
     let encoded_kbps = if total_kbps < 400.0 { 64.0 } else { 128.0 };
 
     let (audio_out, audio_kbps) = if !audio {

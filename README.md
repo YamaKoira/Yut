@@ -1,6 +1,6 @@
 # yut
 
-A small command line tool for cutting a clip out of a video with ffmpeg. It can also squash the result down to Discord size, turn it into audio only, or just convert or compress a whole file without cutting anything.
+A small command line tool for cutting a clip out of a video (or a piece out of a song) with ffmpeg. It can also squash the result down to Discord size, turn it into audio only, or just convert or compress a whole file without cutting anything.
 
 I made it because I was tired of typing out the same long ffmpeg commands and waiting on separate tools just to share a clip.
 
@@ -65,6 +65,7 @@ If the seconds or minutes are 60 or higher (like `066`), it just says `microwave
 | `c WxH` | Crops to W x H pixels from the centre (`crop` works too) |
 | `c WxH+X+Y` | Crops to W x H with the top-left corner X pixels from the left and Y from the top |
 | `ac` | Copies the audio as it is instead of re-encoding it (`ca` works too) |
+| `m` | Mutes: leaves the sound out entirely (`mute` works too). `ac` does nothing with it |
 | a format | Picks the output format, see below |
 
 ## Formats
@@ -89,6 +90,14 @@ yut clip.mp4 crop 1080x1080 dc
 The size is in pixels of the video as you see it, so phone videos with rotation metadata crop the right way round. Odd sizes are rounded down to even (most video formats need even sizes), and a box that runs past the edge just stops at the edge.
 
 Cropping a whole file without cutting gives `<name>-crop.<ext>` (or `<name>-crop-dc.<ext>` with `dc`).
+
+## Muting
+
+`m` leaves the sound out of the result completely (no silent track). A whole file with nothing but `m` (`yut clip.mp4 m`) keeps its picture exactly as it was, without re-encoding, and is saved as `<name>-mute.<ext>`. With `dc`, the whole size budget goes to the picture. Muting an audio-only output is an error, since nothing would be left.
+
+## Audio files
+
+Songs and other sound files are cut and converted like videos: `yut song.flac 130 215 opus` cuts a piece and makes it opus. Without a format, the output keeps the input's own format when Yut can write it (mp3, flac, opus, m4a, ogg, wav). Others (aac, wma, aiff, m4b...) become flac if the sound is lossless, m4a otherwise. Album art doesn't count as video, and a video format, a crop, `h265` or `m` on a sound-only file is an error.
 
 ## Copying the audio
 
