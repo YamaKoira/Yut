@@ -1,9 +1,6 @@
-use crate::compress;
-use crate::crop::Crop;
-use crate::format::{Format, VideoCodec};
-use crate::timecode::{self, Microwave};
-use crate::Result;
 use std::path::PathBuf;
+use yut::timecode::{self, Microwave};
+use yut::{compress, Crop, Format, Job, Result, VideoCodec};
 
 pub fn usage() -> String {
     format!(
@@ -89,6 +86,23 @@ pub struct Args {
     pub audio_copy: bool,
     /// Leave the sound out entirely.
     pub mute: bool,
+}
+
+impl Args {
+    /// The part the library does (opening and removing are the CLI's own).
+    pub fn job(&self) -> Job {
+        Job {
+            input: self.input.clone(),
+            range: self.range,
+            dc: self.dc,
+            new_folder: self.new,
+            format: self.format,
+            codec: self.codec,
+            crop: self.crop,
+            audio_copy: self.audio_copy,
+            mute: self.mute,
+        }
+    }
 }
 
 pub enum Parsed {
@@ -206,19 +220,9 @@ pub fn parse(argv: Vec<String>) -> Result<Parsed> {
         }
     }
 
-    if range.is_none() && !(dc || format.is_some() || codec.is_some() || crop.is_some() || mute) {
-        return Err(
-            "nothing to do: for a whole file add dc, a format (webm, mp3...), h265, a crop or m, or give <start> <end>".into(),
-        );
-    }
-    if mute && format.is_some_and(|f| f.is_audio()) {
-        return Err("can't mute an audio-only output, nothing would be left (pick a video format)".into());
-    }
-    if crop.is_some() && format.is_some_and(|f| f.is_audio()) {
-        return Err("can't crop an audio-only output, pick a video format (mp4, mov, mkv, webm)".into());
-    }
-
-    Ok(Parsed::Run(Args { input, range, dc, new, open, remove, format, codec, crop, audio_copy, mute }))
+    let args = Args { input, range, dc, new, open, remove, format, codec, crop, audio_copy, mute };
+    args.job().check()?;
+    Ok(Parsed::Run(args))
 }
 
 fn set_codec(slot: &mut Option<VideoCodec>, new: VideoCodec) -> Result<()> {
@@ -311,6 +315,19 @@ mod tests {
         assert!(p(&["a.mp4", "c", "470x450", "mp3"]).is_err());
         // audio copy alone is not something to do for a whole file
         assert!(p(&["a.mp4", "ac"]).is_err());
+    }
+
+    #[test]
+    fn job_args_parse_back_the_same() {
+        let a = run(&["a.mp4", "036.5", "1047", "dc", "n", "webm", "c", "470x450+120+40", "ac", "m"]);
+        let job = a.job();
+        let mut argv = vec!["a.mp4".to_string()];
+        argv.extend(job.args());
+        let back = match parse(argv).unwrap() {
+            Parsed::Run(args) => args.job(),
+            _ => panic!("got help/version"),
+        };
+        assert_eq!(back, job);
     }
 
     #[test]

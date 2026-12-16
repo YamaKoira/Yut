@@ -1,4 +1,4 @@
-use crate::Result;
+use yut::Result;
 use std::fs;
 use std::path::Path;
 

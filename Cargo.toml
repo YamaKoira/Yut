@@ -1,8 +1,18 @@
 [package]
 name = "yut"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2021"
 description = "Cut a clip out of a video with ffmpeg, optionally compress it for Discord"
+
+# The library (src/lib.rs) is what Yuva and Yile compile in; the `yut` command
+# (src/main.rs) is a thin wrapper around it.
+[lib]
+name = "yut"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yut"
+path = "src/main.rs"
 
 [dependencies]
 trash = "5"

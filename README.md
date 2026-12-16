@@ -4,7 +4,11 @@ A small command line tool for cutting a clip out of a video (or a piece out of a
 
 I made it because I was tired of typing out the same long ffmpeg commands and waiting on separate tools just to share a clip.
 
-If you want to use it with a GUI, use [Yuva](https://github.com/YamaKoira/Yuva).
+If you want to use it with a GUI, use [Yuva](https://github.com/YamaKoira/Yuva), which has Yut built in.
+
+## As a library
+
+Yut is also a Rust library (`src/lib.rs`); the `yut` command is a thin wrapper around it. Other programs (Yuva) compile it in straight from GitHub, `yut = { git = "https://github.com/YamaKoira/Yut", branch = "main" }`, build a `yut::Job` and call `yut::run`, which reports progress through a callback and can be cancelled with a `yut::Cancel`.
 
 ## What you need
 

@@ -124,6 +124,20 @@ pub fn ffmpeg(secs: f64) -> String {
     format!("{secs:.3}")
 }
 
+/// Clock style with milliseconds, which `parse` reads back exactly: `0:36.500`,
+/// `1:23:45.000` for long videos.
+pub fn clock(secs: f64) -> String {
+    let total_ms = (secs.max(0.0) * 1000.0).round() as u64;
+    let hours = total_ms / 3_600_000;
+    let minutes = (total_ms / 60_000) % 60;
+    let s = (total_ms % 60_000) as f64 / 1000.0;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{s:06.3}")
+    } else {
+        format!("{minutes}:{s:06.3}")
+    }
+}
+
 /// Human friendly: M:SS, H:MM:SS, with hundredths only when present.
 pub fn pretty(secs: f64) -> String {
     let total_cs = (secs * 100.0).round() as u64;
@@ -207,6 +221,15 @@ mod tests {
             let msg = parse(bad).unwrap_err().to_string();
             assert!(SIX_SEVEN.contains(&msg.as_str()), "{bad} gave {msg}");
         }
+    }
+
+    #[test]
+    fn clock_round_trips() {
+        for secs in [0.0, 36.5, 59.999, 636.25, 3605.0, 5025.125] {
+            assert_eq!(p(&clock(secs)), secs, "{}", clock(secs));
+        }
+        assert_eq!(clock(36.5), "0:36.500");
+        assert_eq!(clock(3605.0), "1:00:05.000");
     }
 
     #[test]

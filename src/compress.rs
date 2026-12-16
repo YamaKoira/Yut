@@ -2,7 +2,7 @@ use crate::codec;
 use crate::crop;
 use crate::ffmpeg::{self, Extras};
 use crate::format::{Format, VideoCodec};
-use crate::Result;
+use crate::{Env, Result};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -26,7 +26,9 @@ const MIN_VIDEO_KBPS: f64 = 100.0;
 /// `extras.crop` is applied here (whole-file mode); a trusted cut file is already cropped, so
 /// the caller passes no crop for it. With `extras.audio_copy` the audio is kept as it is when
 /// it fits in the budget.
+#[allow(clippy::too_many_arguments)]
 pub fn compress(
+    env: &mut Env,
     input: &Path,
     output: &Path,
     fmt: Format,
@@ -37,20 +39,21 @@ pub fn compress(
 ) -> Result<()> {
     let size = fs::metadata(input)?.len();
     // A file with sound can't be passed through as it is when it should be muted.
-    let sound_to_drop = extras.mute && !fmt.is_audio() && ffmpeg::has_audio(input).unwrap_or(true);
-    let compatible = trusted || (extras.crop.is_none() && !sound_to_drop && is_compatible(input, fmt, codec, extras.audio_copy));
+    let sound_to_drop = extras.mute && !fmt.is_audio() && ffmpeg::has_audio(env.tools(), input).unwrap_or(true);
+    let compatible =
+        trusted || (extras.crop.is_none() && !sound_to_drop && is_compatible(env, input, fmt, codec, extras.audio_copy));
 
     if size <= TARGET_BYTES && compatible {
         fs::copy(input, output)?;
-        println!("Already under {TARGET_MB} MB and in the right format, copied without re-encoding.");
+        env.info(format!("Already under {TARGET_MB} MB and in the right format, copied without re-encoding."));
         return Ok(());
     }
 
     if fmt.is_lossless() {
-        return lossless(input, output, fmt, codec, compatible, extras);
+        return lossless(env, input, output, fmt, codec, compatible, extras);
     }
 
-    let secs = ffmpeg::duration(input)
+    let secs = ffmpeg::duration(env.tools(), input)
         .filter(|d| *d > 0.0)
         .or(fallback_secs)
         .ok_or("could not read the duration (is ffprobe installed?)")?;
@@ -61,23 +64,20 @@ pub fn compress(
     let total_kbps = budget_kbps.min(source_kbps);
 
     if fmt.is_audio() {
-        audio_only(input, output, fmt, total_kbps, secs)?;
+        audio_only(env, input, output, fmt, total_kbps, secs)?;
     } else {
-        video(input, output, fmt, codec, total_kbps, secs, extras)?;
+        video(env, input, output, fmt, codec, total_kbps, secs, extras)?;
     }
 
     let out_size = fs::metadata(output)?.len();
     if out_size > TARGET_BYTES {
-        eprintln!(
-            "yut: warning: result is {:.1} MB, over the {TARGET_MB} MB target",
-            out_size as f64 / 1_000_000.0
-        );
+        env.warn(format!("result is {:.1} MB, over the {TARGET_MB} MB target", out_size as f64 / 1_000_000.0));
     }
     Ok(())
 }
 
 /// flac/wav can't be shrunk, only converted. Works only if the converted file happens to fit.
-fn lossless(input: &Path, output: &Path, fmt: Format, codec: VideoCodec, compatible: bool, extras: Extras) -> Result<()> {
+fn lossless(env: &mut Env, input: &Path, output: &Path, fmt: Format, codec: VideoCodec, compatible: bool, extras: Extras) -> Result<()> {
     let too_big = || {
         format!(
             "{} is lossless and can't be shrunk to {TARGET_MB} MB - use opus, mp3, m4a or ogg",
@@ -88,7 +88,7 @@ fn lossless(input: &Path, output: &Path, fmt: Format, codec: VideoCodec, compati
         // Already in this format, and bigger than the target.
         return Err(too_big().into());
     }
-    ffmpeg::encode(input, output, None, fmt, codec, extras)?;
+    ffmpeg::encode(env, input, output, None, fmt, codec, extras)?;
     if fs::metadata(output)?.len() > TARGET_BYTES {
         let _ = fs::remove_file(output);
         return Err(too_big().into());
@@ -99,12 +99,12 @@ fn lossless(input: &Path, output: &Path, fmt: Format, codec: VideoCodec, compati
 /// Is the file already in exactly the format/codec we would produce?
 /// Checks the extension, the stream codecs and (for video) yuv420p.
 /// With `audio_copy`, any audio that may be copied into `fmt` counts as right.
-fn is_compatible(input: &Path, fmt: Format, codec: VideoCodec, audio_copy: bool) -> bool {
+fn is_compatible(env: &Env, input: &Path, fmt: Format, codec: VideoCodec, audio_copy: bool) -> bool {
     if Format::from_path(input) != Some(fmt) {
         return false;
     }
 
-    let audio = match ffmpeg::probe(input, "a:0", "codec_name") {
+    let audio = match ffmpeg::probe(env.tools(), input, "a:0", "codec_name") {
         Some(v) => v.into_iter().next(),
         None => return false,
     };
@@ -134,28 +134,28 @@ fn is_compatible(input: &Path, fmt: Format, codec: VideoCodec, audio_copy: bool)
         (_, VideoCodec::H264) => "h264",
         (_, VideoCodec::H265) => "hevc",
     };
-    match ffmpeg::probe(input, "v:0", "codec_name,pix_fmt") {
+    match ffmpeg::probe(env.tools(), input, "v:0", "codec_name,pix_fmt") {
         Some(v) => v.len() == 2 && v[0] == want && v[1] == "yuv420p",
         None => false,
     }
 }
 
-fn audio_only(input: &Path, output: &Path, fmt: Format, total_kbps: f64, secs: f64) -> Result<()> {
+fn audio_only(env: &mut Env, input: &Path, output: &Path, fmt: Format, total_kbps: f64, secs: f64) -> Result<()> {
     let min = if fmt == Format::Mp3 { 32.0 } else { 16.0 };
     if total_kbps < min {
-        eprintln!("yut: warning: clip is very long for {TARGET_MB} MB, quality will be poor and the size may overshoot");
+        env.warn(format!("clip is very long for {TARGET_MB} MB, quality will be poor and the size may overshoot"));
     }
     let mut kbps = total_kbps.clamp(min, 320.0).floor() as u64;
-    println!("Target: audio {kbps} kbps over {secs:.1} s");
+    env.info(format!("Target: audio {kbps} kbps over {secs:.1} s"));
 
     // Same overshoot guard as video: retry once, scaled down, if the first try is too big.
     for attempt in 1..=2 {
-        let mut cmd = ffmpeg::base();
+        let mut cmd = ffmpeg::base(env.tools());
         cmd.arg("-i").arg(input).args(["-map", "0:a:0", "-vn", "-sn", "-dn"]);
         codec::audio_bitrate(&mut cmd, fmt, kbps);
         codec::container(&mut cmd, fmt);
         cmd.arg(output);
-        ffmpeg::run(cmd)?;
+        ffmpeg::tidy_on_cancel(ffmpeg::run(env, cmd), output)?;
 
         let out_size = fs::metadata(output).map(|m| m.len()).unwrap_or(0);
         if out_size <= TARGET_BYTES || attempt == 2 {
@@ -165,7 +165,7 @@ fn audio_only(input: &Path, output: &Path, fmt: Format, total_kbps: f64, secs: f
         if new_kbps >= kbps {
             break;
         }
-        println!("Came out at {:.1} MB, retrying at {new_kbps} kbps", out_size as f64 / 1_000_000.0);
+        env.info(format!("Came out at {:.1} MB, retrying at {new_kbps} kbps", out_size as f64 / 1_000_000.0));
         kbps = new_kbps;
     }
     Ok(())
@@ -184,6 +184,7 @@ const MAX_COPY_SHARE: f64 = 0.4;
 
 #[allow(clippy::too_many_arguments)]
 fn video(
+    env: &mut Env,
     input: &Path,
     output: &Path,
     fmt: Format,
@@ -193,22 +194,22 @@ fn video(
     extras: Extras,
 ) -> Result<()> {
     // Muted: no sound, and the whole budget goes to the picture.
-    let audio = !extras.mute && ffmpeg::has_audio(input).unwrap_or(true);
+    let audio = !extras.mute && ffmpeg::has_audio(env.tools(), input).unwrap_or(true);
     let encoded_kbps = if total_kbps < 400.0 { 64.0 } else { 128.0 };
 
     let (audio_out, audio_kbps) = if !audio {
         (AudioOut::None, 0.0)
-    } else if extras.audio_copy && ffmpeg::copyable_audio(input, fmt) {
-        match ffmpeg::audio_kbps(input, secs) {
+    } else if extras.audio_copy && ffmpeg::copyable_audio(env, input, fmt) {
+        match ffmpeg::audio_kbps(env.tools(), input, secs) {
             Some(k) if k <= total_kbps * MAX_COPY_SHARE => (AudioOut::Copy, k.ceil()),
             Some(k) => {
-                println!(
+                env.info(format!(
                     "Copied audio would take {k:.0} of the {total_kbps:.0} kbps budget, re-encoding it at {encoded_kbps:.0} kbps to fit"
-                );
+                ));
                 (AudioOut::Encode(encoded_kbps as u64), encoded_kbps)
             }
             None => {
-                eprintln!("yut: warning: couldn't measure the audio bitrate, re-encoding it to stay on target");
+                env.warn("couldn't measure the audio bitrate, re-encoding it to stay on target");
                 (AudioOut::Encode(encoded_kbps as u64), encoded_kbps)
             }
         }
@@ -218,7 +219,7 @@ fn video(
 
     let mut video_kbps = total_kbps - audio_kbps;
     if video_kbps < MIN_VIDEO_KBPS {
-        eprintln!("yut: warning: clip is very long for {TARGET_MB} MB, quality will be poor and the size may overshoot");
+        env.warn(format!("clip is very long for {TARGET_MB} MB, quality will be poor and the size may overshoot"));
         video_kbps = MIN_VIDEO_KBPS;
     }
     let video_kbps = video_kbps.floor() as u64;
@@ -231,8 +232,10 @@ fn video(
     };
 
     match audio_out {
-        AudioOut::Copy => println!("Target: video {video_kbps} kbps, audio copied (~{audio_kbps:.0} kbps) over {secs:.1} s"),
-        _ => println!("Target: video {video_kbps} kbps, audio {audio_kbps} kbps over {secs:.1} s"),
+        AudioOut::Copy => env.info(format!(
+            "Target: video {video_kbps} kbps, audio copied (~{audio_kbps:.0} kbps) over {secs:.1} s"
+        )),
+        _ => env.info(format!("Target: video {video_kbps} kbps, audio {audio_kbps} kbps over {secs:.1} s")),
     }
 
     let log = std::env::temp_dir().join(format!("yut-{}-2pass", std::process::id()));
@@ -242,7 +245,7 @@ fn video(
     let mut kbps = video_kbps;
     let mut result = Ok(());
     for attempt in 1..=2 {
-        result = two_pass(input, output, fmt, vcodec, kbps, audio_out, short_side, extras.crop.as_ref(), &log);
+        result = two_pass(env, input, output, fmt, vcodec, kbps, audio_out, short_side, extras.crop.as_ref(), &log);
         cleanup(&log);
         if result.is_err() {
             break;
@@ -256,10 +259,7 @@ fn video(
         if new_kbps >= kbps {
             break;
         }
-        println!(
-            "Came out at {:.1} MB, retrying at {new_kbps} kbps",
-            out_size as f64 / 1_000_000.0
-        );
+        env.info(format!("Came out at {:.1} MB, retrying at {new_kbps} kbps", out_size as f64 / 1_000_000.0));
         kbps = new_kbps;
     }
     result
@@ -267,6 +267,7 @@ fn video(
 
 #[allow(clippy::too_many_arguments)]
 fn two_pass(
+    env: &mut Env,
     input: &Path,
     output: &Path,
     fmt: Format,
@@ -289,14 +290,14 @@ fn two_pass(
         cmd.args(["-pass", pass]).arg("-passlogfile").arg(log);
     };
 
-    println!("Pass 1/2");
-    let mut p1 = ffmpeg::base();
+    env.info("Pass 1/2");
+    let mut p1 = ffmpeg::base(env.tools());
     video_args(&mut p1, "1");
     p1.args(["-an", "-f", "null", if cfg!(windows) { "NUL" } else { "/dev/null" }]);
-    ffmpeg::run(p1)?;
+    ffmpeg::run(env, p1)?;
 
-    println!("Pass 2/2");
-    let mut p2 = ffmpeg::base();
+    env.info("Pass 2/2");
+    let mut p2 = ffmpeg::base(env.tools());
     video_args(&mut p2, "2");
     match audio_out {
         AudioOut::None => {
@@ -312,7 +313,7 @@ fn two_pass(
     }
     codec::container(&mut p2, fmt);
     p2.arg(output);
-    ffmpeg::run(p2)
+    ffmpeg::tidy_on_cancel(ffmpeg::run(env, p2), output)
 }
 
 /// Limit the shorter side to `w` pixels (never upscale), keep aspect, keep dimensions even.

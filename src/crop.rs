@@ -53,6 +53,14 @@ impl Crop {
         }
     }
 
+    /// As typed on the command line: `470x450` or `470x450+120+40`.
+    pub fn arg(&self) -> String {
+        match self.pos {
+            None => format!("{}x{}", self.w, self.h),
+            Some((x, y)) => format!("{}x{}+{x}+{y}", self.w, self.h),
+        }
+    }
+
     pub fn describe(&self) -> String {
         match self.pos {
             None => format!("{}x{} (centred)", self.w, self.h),
