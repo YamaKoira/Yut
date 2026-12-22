@@ -8,7 +8,8 @@ use std::process::ExitCode;
 use yut::{Event, Result};
 
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // (Lossy: a name that isn't proper Unicode then just isn't found, instead of a crash.)
+    let argv: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
 
     match run(argv) {
         Ok(()) => ExitCode::SUCCESS,
@@ -70,7 +71,12 @@ fn run(argv: Vec<String>) -> Result<()> {
         }
     }
 
-    // Get rid of the original, only after everything above succeeded
+    // Get rid of the original, only after everything above succeeded and all of it is there
+    if args.remove != Remove::Keep {
+        if let Err(why) = yut::is_complete(&args.job(), &tools, &finished) {
+            return Err(format!("kept the original: {why}").into());
+        }
+    }
     match args.remove {
         Remove::Keep => {}
         Remove::Trash => {

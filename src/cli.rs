@@ -43,6 +43,7 @@ OUTPUT NAMES:
     whole file:   <name>-conv.<ext>     with dc only <name>-dc.<ext>
     whole + crop: <name>-crop.<ext>     with dc only <name>-crop-dc.<ext>
     whole + m:    <name>-mute.<ext>     with dc only <name>-mute-dc.<ext>
+    a name that is taken gets a number: <name>-cut (2).<ext>
 
 EXAMPLES:
     yut file.mp4 036 047

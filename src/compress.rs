@@ -6,6 +6,7 @@ use crate::{Env, Result};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Hardcoded Discord target size in MB.
 pub const TARGET_MB: u64 = 19;
@@ -155,7 +156,7 @@ fn audio_only(env: &mut Env, input: &Path, output: &Path, fmt: Format, total_kbp
         codec::audio_bitrate(&mut cmd, fmt, kbps);
         codec::container(&mut cmd, fmt);
         cmd.arg(output);
-        ffmpeg::tidy_on_cancel(ffmpeg::run(env, cmd), output)?;
+        ffmpeg::tidy_on_failure(ffmpeg::run(env, cmd), output)?;
 
         let out_size = fs::metadata(output).map(|m| m.len()).unwrap_or(0);
         if out_size <= TARGET_BYTES || attempt == 2 {
@@ -238,7 +239,10 @@ fn video(
         _ => env.info(format!("Target: video {video_kbps} kbps, audio {audio_kbps} kbps over {secs:.1} s")),
     }
 
-    let log = std::env::temp_dir().join(format!("yut-{}-2pass", std::process::id()));
+    // One per run, not just per program: Yuva can have two going at once.
+    static RUNS: AtomicU32 = AtomicU32::new(0);
+    let run = RUNS.fetch_add(1, Ordering::Relaxed);
+    let log = std::env::temp_dir().join(format!("yut-{}-{run}-2pass", std::process::id()));
 
     // Rate control can overshoot (noisy footage, x265, VP9). If the first attempt lands over
     // the target, retry once with the bitrate scaled down by how far it overshot.
@@ -286,8 +290,7 @@ fn two_pass(
     let video_args = |cmd: &mut Command, pass: &str| {
         cmd.arg("-i").arg(input).args(["-map", "0:v:0", "-sn", "-dn"]);
         cmd.args(["-vf", &vf]);
-        codec::video_bitrate(cmd, fmt, vcodec, video_kbps);
-        cmd.args(["-pass", pass]).arg("-passlogfile").arg(log);
+        codec::video_bitrate(cmd, fmt, vcodec, video_kbps, (pass, log));
     };
 
     env.info("Pass 1/2");
@@ -313,7 +316,7 @@ fn two_pass(
     }
     codec::container(&mut p2, fmt);
     p2.arg(output);
-    ffmpeg::tidy_on_cancel(ffmpeg::run(env, p2), output)
+    ffmpeg::tidy_on_failure(ffmpeg::run(env, p2), output)
 }
 
 /// Limit the shorter side to `w` pixels (never upscale), keep aspect, keep dimensions even.

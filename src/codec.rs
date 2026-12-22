@@ -1,6 +1,7 @@
 //! Encoder settings per format. Everything aims at "plays almost anywhere":
 //! H.264 High + yuv420p + AAC for mp4/mov/mkv, VP9 + Opus for webm.
 use crate::format::{Format, VideoCodec};
+use std::path::Path;
 use std::process::Command;
 
 /// Rounds odd dimensions down to even (yuv420p needs even sizes).
@@ -32,24 +33,47 @@ pub fn video_quality(cmd: &mut Command, fmt: Format, codec: VideoCodec) {
     }
 }
 
-/// Video, target bitrate (used for the Discord-sized copy).
-pub fn video_bitrate(cmd: &mut Command, fmt: Format, codec: VideoCodec, kbps: u64) {
+/// Video, target bitrate (used for the Discord-sized copy). `pass`: "1" or "2", and where the first pass keeps
+/// its notes for the second.
+pub fn video_bitrate(cmd: &mut Command, fmt: Format, codec: VideoCodec, kbps: u64, pass: (&str, &Path)) {
     let rate = format!("{kbps}k");
+    let (number, log) = pass;
+    let two_pass = |cmd: &mut Command| {
+        cmd.args(["-pass", number]).arg("-passlogfile").arg(log);
+    };
     match (fmt, codec) {
         (Format::Webm, _) => {
             cmd.args(["-c:v", "libvpx-vp9", "-b:v", &rate])
                 .args(["-row-mt", "1", "-deadline", "good", "-cpu-used", "3", "-pix_fmt", "yuv420p"]);
+            two_pass(cmd);
         }
         (_, VideoCodec::H264) => {
             cmd.args(["-c:v", "libx264", "-preset", "medium", "-b:v", &rate])
                 .args(["-profile:v", "high", "-pix_fmt", "yuv420p"]);
+            two_pass(cmd);
         }
         (_, VideoCodec::H265) => {
+            // x265 takes no notice of ffmpeg's own -pass: it has to be told itself.
+            let params = format!("log-level=error:pass={number}:stats={}", x265_path(log));
             cmd.args(["-c:v", "libx265", "-preset", "medium", "-b:v", &rate])
-                .args(["-pix_fmt", "yuv420p", "-x265-params", "log-level=error"]);
+                .args(["-pix_fmt", "yuv420p", "-x265-params", &params]);
             hvc1(cmd, fmt);
         }
     }
+}
+
+/// A path inside `-x265-params`, where `:` separates the options (so `C:` needs a backslash, and backslashes
+/// can't be used for the folders).
+fn x265_path(path: &Path) -> String {
+    let mut text = String::new();
+    for c in path.to_string_lossy().chars() {
+        match c {
+            '\\' if cfg!(windows) => text.push('/'),
+            '\\' | ':' | '\'' | '=' | ' ' => text.extend(['\\', c]),
+            _ => text.push(c),
+        }
+    }
+    text
 }
 
 /// Audio, constant quality (used for the cut itself).

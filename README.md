@@ -141,10 +141,10 @@ For a whole file:
 - `videofile-conv.mp4` (convert only)
 - `videofile-dc.mp4` (with `dc`, this skips the extra full size file)
 
-Existing output files get overwritten.
+A name that's already taken gets a number (`videofile-cut (2).mp4`), so cutting several clips out of the same video never overwrites the earlier ones.
 
 ## Notes
 
 - `d` uses the system trash. If that's not available for some reason, use `dd`.
-- The original only gets removed after everything else succeeded.
+- The original only gets removed after everything else succeeded, and only if the result is as long as it should be. A cut that starts after the end of the video is an error (it used to make an empty file, and `d` / `dd` then removed the original).
 - Two pass encoding with VP9 or H.265 can take a while, especially on noisy footage.

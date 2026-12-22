@@ -105,6 +105,10 @@ fn parse_clock(s: &str) -> Result<f64> {
         return Err(format!("'{s}' has too many ':' parts").into());
     }
     let bad = || format!("'{s}' is not a valid timestamp");
+    // Only digits (no "1:nan", "1:1e3").
+    if !s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b':' | b'.')) {
+        return Err(bad().into());
+    }
 
     let secs: f64 = parts[parts.len() - 1].parse().map_err(|_| bad())?;
     let mins: u64 = parts[parts.len() - 2].parse().map_err(|_| bad())?;
@@ -193,7 +197,7 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        for bad in ["abc", "1234567", "", "1.2.3", "12."] {
+        for bad in ["abc", "1234567", "", "1.2.3", "12.", "1:nan", "1:1e1", "1:-5", "1:+5", ":", "1:"] {
             let e = parse(bad).unwrap_err();
             assert!(!e.is::<Microwave>(), "{bad} should be a plain error");
         }

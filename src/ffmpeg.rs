@@ -138,12 +138,10 @@ pub fn stats_time(line: &str) -> Option<f64> {
     Some(total)
 }
 
-/// After a cancel, remove what ffmpeg was halfway through writing.
-pub(crate) fn tidy_on_cancel(result: Result<()>, output: &Path) -> Result<()> {
-    if let Err(e) = &result {
-        if crate::is_cancelled(e.as_ref()) {
-            let _ = std::fs::remove_file(output);
-        }
+/// After a cancel or an error, remove what ffmpeg was halfway through writing.
+pub(crate) fn tidy_on_failure(result: Result<()>, output: &Path) -> Result<()> {
+    if result.is_err() {
+        let _ = std::fs::remove_file(output);
     }
     result
 }
@@ -204,11 +202,20 @@ pub fn encode(
     }
     codec::container(&mut cmd, fmt);
     cmd.arg(output);
-    tidy_on_cancel(run(env, cmd), output)?;
+    tidy_on_failure(run(env, cmd), output)?;
 
-    let ok = std::fs::metadata(output).map(|m| m.len() > 0).unwrap_or(false);
-    if !ok {
-        return Err("ffmpeg produced no output - is the cut range inside the video?".into());
+    // Past the end of the video ffmpeg is content to write a file with nothing in it (no length, no streams).
+    let written = std::fs::metadata(output).map(|m| m.len() > 0).unwrap_or(false);
+    let empty = match duration_text(env.tools, output) {
+        Some(text) => !text.parse::<f64>().is_ok_and(|secs| secs > 0.0),
+        None => false,
+    };
+    if !written || empty {
+        let _ = std::fs::remove_file(output);
+        return Err(match range {
+            Some(_) => "nothing came out - is the cut range inside the video?".into(),
+            None => "ffmpeg produced no output".into(),
+        });
     }
     Ok(())
 }
@@ -277,6 +284,12 @@ pub fn probe(tools: &Tools, path: &Path, select: &str, fields: &str) -> Option<V
 
 /// Duration in seconds via ffprobe (ships with ffmpeg). None if unavailable.
 pub fn duration(tools: &Tools, path: &Path) -> Option<f64> {
+    duration_text(tools, path)?.parse().ok()
+}
+
+/// What ffprobe says the duration is ("N/A" for a file without anything in it). None if ffprobe is unavailable or
+/// can't read the file.
+fn duration_text(tools: &Tools, path: &Path) -> Option<String> {
     let out = command(&tools.ffprobe)
         .args(["-v", "error", "-show_entries", "format=duration"])
         .args(["-of", "default=noprint_wrappers=1:nokey=1"])
@@ -286,7 +299,7 @@ pub fn duration(tools: &Tools, path: &Path) -> Option<f64> {
     if !out.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// Whether the file has real video: a video stream that isn't album art (mp3/flac/m4a covers show up as a

@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "yut"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "trash",
 ]

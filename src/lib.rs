@@ -28,7 +28,6 @@ pub mod timecode;
 pub use crop::Crop;
 pub use format::{Format, VideoCodec};
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -266,6 +265,28 @@ pub fn is_cancelled(error: &(dyn std::error::Error + 'static)) -> bool {
     error.is::<Cancelled>()
 }
 
+/// Is everything that should be in `finished` there? For deciding whether the original can go. A damaged video can
+/// end ffmpeg's work early without that counting as an error. Err says what is missing (also when it can't be
+/// checked, without ffprobe).
+pub fn is_complete(job: &Job, tools: &Tools, finished: &Path) -> std::result::Result<(), String> {
+    let length = |path: &Path| ffmpeg::duration(tools, path).filter(|d| *d > 0.0);
+    let Some(made) = length(finished) else {
+        return Err(format!("couldn't check {}", finished.display()));
+    };
+    let source = length(&job.input);
+    let wanted = match (job.range, source) {
+        (Some((start, end)), Some(source)) => end.min(source) - start,
+        (Some((start, end)), None) => end - start,
+        (None, Some(source)) => source,
+        (None, None) => return Err(format!("couldn't check {}", finished.display())),
+    };
+    // The length in the file is never exact; two seconds or 5 % is.
+    if made + (wanted * 0.05).max(2.0) < wanted {
+        return Err(format!("the result is {} long, not {}", timecode::pretty(made), timecode::pretty(wanted)));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Running
 // ---------------------------------------------------------------------------
@@ -311,9 +332,34 @@ pub fn run(job: &Job, env: &mut Env) -> Result<PathBuf> {
         env.info(format!("Cropping to {}", c.describe()));
     }
     let muting_only = job.mute && job.format.is_none() && job.codec.is_none();
-    let plan = paths::Plan::new(&job.input, job.new_folder, fmt, job.range.is_none(), job.crop.is_some(), muting_only);
-    fs::create_dir_all(&plan.cut_dir)?;
+    if let Some((start, _)) = job.range {
+        if let Some(length) = ffmpeg::duration(env.tools, &job.input).filter(|d| *d > 0.0 && start >= *d) {
+            return Err(format!(
+                "the cut starts at {}, but the file is only {} long",
+                timecode::pretty(start),
+                timecode::pretty(length)
+            )
+            .into());
+        }
+    }
 
+    let plan = paths::Plan::new(&job.input, job.new_folder, fmt, job.range.is_none(), job.crop.is_some(), muting_only, job.dc)?;
+    let result = write_files(job, env, &plan, fmt, codec, extras);
+    if result.is_err() {
+        plan.clear();
+    }
+    result
+}
+
+/// The files themselves; their names are already taken (see [`paths::Plan`]).
+fn write_files(
+    job: &Job,
+    env: &mut Env,
+    plan: &paths::Plan,
+    fmt: Format,
+    codec: VideoCodec,
+    extras: ffmpeg::Extras,
+) -> Result<PathBuf> {
     match job.range {
         // Cut a clip, then optionally shrink the clip for Discord.
         Some((start, end)) => {
@@ -326,22 +372,22 @@ pub fn run(job: &Job, env: &mut Env) -> Result<PathBuf> {
             ffmpeg::encode(env, &job.input, &plan.cut_file, Some((start, end)), fmt, codec, extras)?;
             env.emit(Event::Created(plan.cut_file.clone()));
             if !job.dc {
-                return Ok(plan.cut_file);
+                return Ok(plan.cut_file.clone());
             }
             // The cut file is already cropped: don't crop it twice.
             // Or muted twice, or its picture copied from a different file.
             let dc_extras = ffmpeg::Extras { crop: None, copy_video: false, ..extras };
-            make_dc(env, &plan, fmt, codec, Some(end - start), true, &plan.cut_file, dc_extras)
+            make_dc(env, plan, fmt, codec, Some(end - start), true, &plan.cut_file, dc_extras)
         }
         // Whole file: compress straight from the original, or just convert.
         None if job.dc => {
-            make_dc(env, &plan, fmt, codec, None, false, &job.input, ffmpeg::Extras { copy_video: false, ..extras })
+            make_dc(env, plan, fmt, codec, None, false, &job.input, ffmpeg::Extras { copy_video: false, ..extras })
         }
         None => {
             env.info(format!("Converting {} -> .{}", job.input.display(), fmt.ext()));
             ffmpeg::encode(env, &job.input, &plan.cut_file, None, fmt, codec, extras)?;
             env.emit(Event::Created(plan.cut_file.clone()));
-            Ok(plan.cut_file)
+            Ok(plan.cut_file.clone())
         }
     }
 }
@@ -358,9 +404,6 @@ fn make_dc(
     source: &Path,
     extras: ffmpeg::Extras,
 ) -> Result<PathBuf> {
-    if let Some(dir) = plan.dc_file.parent() {
-        fs::create_dir_all(dir)?;
-    }
     env.info(format!("Compressing for Discord ({} MB)...", compress::TARGET_MB));
     compress::compress(env, source, &plan.dc_file, fmt, codec, fallback_secs, trusted, extras)?;
     env.emit(Event::Created(plan.dc_file.clone()));
