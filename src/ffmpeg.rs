@@ -3,7 +3,7 @@ use crate::crop::{self, Crop};
 use crate::format::{Format, VideoCodec};
 use crate::{timecode, Cancelled, Env, Event, Result, Tools};
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -20,6 +20,15 @@ pub(crate) fn command(program: &Path) -> Command {
         c.creation_flags(0x0800_0000);
     }
     c
+}
+
+/// A path that ffmpeg can only take for a file. By itself it reads `12:30 clip.mp4` as an address (of type "12")
+/// and `-clip.mp4` as an option.
+pub(crate) fn as_file(path: &Path) -> PathBuf {
+    match path.components().next() {
+        Some(Component::Normal(_)) => Path::new(".").join(path),
+        _ => path.to_path_buf(),
+    }
 }
 
 /// ffmpeg with our usual quiet-but-with-progress flags.
@@ -173,7 +182,7 @@ pub fn encode(
         // Seeking before -i is fast and frame accurate when re-encoding.
         cmd.args(["-ss", &timecode::ffmpeg(start)]);
     }
-    cmd.arg("-i").arg(input);
+    cmd.arg("-i").arg(as_file(input));
     if let Some((start, end)) = range {
         cmd.args(["-t", &timecode::ffmpeg(end - start)]);
     }
@@ -201,7 +210,7 @@ pub fn encode(
         codec::audio_quality(&mut cmd, fmt);
     }
     codec::container(&mut cmd, fmt);
-    cmd.arg(output);
+    cmd.arg(as_file(output));
     tidy_on_failure(run(env, cmd), output)?;
 
     // Past the end of the video ffmpeg is content to write a file with nothing in it (no length, no streams).
@@ -248,7 +257,7 @@ pub fn audio_kbps(tools: &Tools, path: &Path, secs: f64) -> Option<f64> {
     }
     let out = command(&tools.ffprobe)
         .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "packet=size", "-of", "csv=p=0"])
-        .arg(path)
+        .arg(as_file(path))
         .output()
         .ok()?;
     if !out.status.success() || secs <= 0.0 {
@@ -267,7 +276,7 @@ pub fn probe(tools: &Tools, path: &Path, select: &str, fields: &str) -> Option<V
     let out = command(&tools.ffprobe)
         .args(["-v", "error", "-select_streams", select])
         .args(["-show_entries", &format!("stream={fields}"), "-of", "csv=p=0"])
-        .arg(path)
+        .arg(as_file(path))
         .output()
         .ok()?;
     if !out.status.success() {
@@ -293,7 +302,7 @@ fn duration_text(tools: &Tools, path: &Path) -> Option<String> {
     let out = command(&tools.ffprobe)
         .args(["-v", "error", "-show_entries", "format=duration"])
         .args(["-of", "default=noprint_wrappers=1:nokey=1"])
-        .arg(path)
+        .arg(as_file(path))
         .output()
         .ok()?;
     if !out.status.success() {
@@ -308,7 +317,7 @@ pub fn has_video(tools: &Tools, path: &Path) -> Option<bool> {
     let out = command(&tools.ffprobe)
         .args(["-v", "error", "-select_streams", "v"])
         .args(["-show_entries", "stream=codec_type:stream_disposition=attached_pic", "-of", "csv=p=0"])
-        .arg(path)
+        .arg(as_file(path))
         .output()
         .ok()?;
     if !out.status.success() {
@@ -323,7 +332,7 @@ pub fn has_audio(tools: &Tools, path: &Path) -> Option<bool> {
     let out = command(&tools.ffprobe)
         .args(["-v", "error", "-select_streams", "a:0"])
         .args(["-show_entries", "stream=codec_type", "-of", "csv=p=0"])
-        .arg(path)
+        .arg(as_file(path))
         .output()
         .ok()?;
     if !out.status.success() {
@@ -335,6 +344,15 @@ pub fn has_audio(tools: &Tools, path: &Path) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odd_names_stay_files() {
+        assert_eq!(as_file(Path::new("12:30 clip.mp4")), Path::new("./12:30 clip.mp4"));
+        assert!(as_file(Path::new("-clip.mp4")).to_string_lossy().starts_with('.'));
+        assert_eq!(as_file(Path::new("../a.mp4")), Path::new("../a.mp4"));
+        let full = std::env::temp_dir().join("a.mp4");
+        assert_eq!(as_file(&full), full);
+    }
 
     #[test]
     fn reads_progress_time() {

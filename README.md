@@ -15,7 +15,7 @@ Yut is also a Rust library (`src/lib.rs`); the `yut` command is a thin wrapper a
 - ffmpeg and ffprobe on your PATH (ffprobe normally comes with ffmpeg)
 - Rust, if you want to build it yourself
 
-Works on Windows and Linux. It should work on macOS too, but I haven't tried.
+I use it on Windows. It works on Linux too, but that side is largely untested for now. It should work on macOS as well, but I haven't tried.
 
 ## Building
 
@@ -23,6 +23,8 @@ There are scripts for both platforms in the project folder.
 
 - `build-dev.bat` / `build-dev.sh` makes a quick development build
 - `build-release.bat` / `build-release.sh` makes the optimized release build
+
+On Linux, start them with bash: `bash build-release.sh`.
 
 The result ends up in `target/debug` or `target/release`. Put `yut` somewhere on your PATH and you're good.
 
@@ -147,4 +149,5 @@ A name that's already taken gets a number (`videofile-cut (2).mp4`), so cutting 
 
 - `d` uses the system trash. If that's not available for some reason, use `dd`.
 - The original only gets removed after everything else succeeded, and only if the result is as long as it should be. A cut that starts after the end of the video is an error (it used to make an empty file, and `d` / `dd` then removed the original).
+- Ctrl+C stops it and removes the half-written file.
 - Two pass encoding with VP9 or H.265 can take a while, especially on noisy footage.

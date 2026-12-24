@@ -45,7 +45,7 @@ pub fn compress(
         trusted || (extras.crop.is_none() && !sound_to_drop && is_compatible(env, input, fmt, codec, extras.audio_copy));
 
     if size <= TARGET_BYTES && compatible {
-        fs::copy(input, output)?;
+        ffmpeg::tidy_on_failure(fs::copy(input, output).map(|_| ()).map_err(Into::into), output)?;
         env.info(format!("Already under {TARGET_MB} MB and in the right format, copied without re-encoding."));
         return Ok(());
     }
@@ -152,10 +152,10 @@ fn audio_only(env: &mut Env, input: &Path, output: &Path, fmt: Format, total_kbp
     // Same overshoot guard as video: retry once, scaled down, if the first try is too big.
     for attempt in 1..=2 {
         let mut cmd = ffmpeg::base(env.tools());
-        cmd.arg("-i").arg(input).args(["-map", "0:a:0", "-vn", "-sn", "-dn"]);
+        cmd.arg("-i").arg(ffmpeg::as_file(input)).args(["-map", "0:a:0", "-vn", "-sn", "-dn"]);
         codec::audio_bitrate(&mut cmd, fmt, kbps);
         codec::container(&mut cmd, fmt);
-        cmd.arg(output);
+        cmd.arg(ffmpeg::as_file(output));
         ffmpeg::tidy_on_failure(ffmpeg::run(env, cmd), output)?;
 
         let out_size = fs::metadata(output).map(|m| m.len()).unwrap_or(0);
@@ -288,7 +288,7 @@ fn two_pass(
     };
     let vf = crop::chain(crop, &last);
     let video_args = |cmd: &mut Command, pass: &str| {
-        cmd.arg("-i").arg(input).args(["-map", "0:v:0", "-sn", "-dn"]);
+        cmd.arg("-i").arg(ffmpeg::as_file(input)).args(["-map", "0:v:0", "-sn", "-dn"]);
         cmd.args(["-vf", &vf]);
         codec::video_bitrate(cmd, fmt, vcodec, video_kbps, (pass, log));
     };

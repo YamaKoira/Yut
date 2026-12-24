@@ -1,5 +1,6 @@
 //! The `yut` command: a thin wrapper around the yut library (src/lib.rs).
 mod cli;
+mod interrupt;
 mod remove;
 
 use cli::Remove;
@@ -58,7 +59,8 @@ fn run(argv: Vec<String>) -> Result<()> {
     };
 
     let tools = yut::Tools::default();
-    let result = yut::run(&args.job(), &mut yut::Env::new(&tools, &mut report));
+    let cancel = interrupt::watch();
+    let result = yut::run(&args.job(), &mut yut::Env::new(&tools, &mut report).with_cancel(&cancel));
     if on_progress_line {
         eprintln!();
     }

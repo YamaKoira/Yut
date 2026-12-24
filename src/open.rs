@@ -1,6 +1,6 @@
 use crate::Result;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Open a file with the system's default application (whatever is set in the OS
 /// settings for that file type). Does not wait for the app to close.
@@ -21,7 +21,16 @@ pub fn open(path: &Path) -> Result<()> {
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = Command::new("xdg-open");
 
-    cmd.arg(&path).spawn().map_err(|e| format!("could not open {}: {e}", path.display()))?;
+    // Whatever the program has to say doesn't belong in this terminal.
+    let mut child = cmd
+        .arg(&path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("could not open {}: {e}", path.display()))?;
+    // A program that keeps running (Yuva) has to take note when it ends, or Linux keeps its remains around.
+    std::thread::spawn(move || child.wait());
     Ok(())
 }
 
