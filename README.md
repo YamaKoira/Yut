@@ -15,7 +15,7 @@ Yut is also a Rust library (`src/lib.rs`); the `yut` command is a thin wrapper a
 - ffmpeg and ffprobe on your PATH (ffprobe normally comes with ffmpeg)
 - Rust, if you want to build it yourself
 
-I use it on Windows. It works on Linux too, but that side is largely untested for now. It should work on macOS as well, but I haven't tried.
+Works on Windows and Linux, though the Linux side is largely untested for now. It should work on macOS too, but I haven't tried.
 
 ## Building
 
